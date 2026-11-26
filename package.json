@@ -1,0 +1,35 @@
+{
+  "name": "phone-adb-agent",
+  "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "bun --watch run src/index.ts",
+    "dev:web": "bunx vite --config web/vite.config.ts",
+    "build": "bun run build:web",
+    "build:web": "bunx vite build --config web/vite.config.ts",
+    "prestart": "bun run build:web",
+    "start": "bun run src/index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit && tsc -p web/tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/react": "^19.3.2",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4",
+    "vite": "^6"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "elysia": "^1.4.32",
+    "openai": "^7.62.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sharp": "^0.35.5"
+  }
+}

@@ -1,0 +1,94 @@
+import { Elysia, t } from "elysia";
+
+import type { AgentManager } from "../agent-manager";
+
+export function createAgentRoutes(agentManager: AgentManager) {
+  return new Elysia()
+    .post(
+      "/api/agent/start",
+      async ({ body, set }) => {
+        const res = await agentManager.start(body);
+        if (!res.ok) {
+          set.status = res.status;
+          return { detail: res.detail };
+        }
+        return { status: "started", run_id: res.run_id };
+      },
+      {
+        body: t.Object({
+          serial: t.String(),
+          task: t.String(),
+          api_key: t.String(),
+          base_url: t.String(),
+          model: t.String(),
+          max_steps: t.Number({ minimum: 1, maximum: 1000, default: 25 }),
+          max_duration_sec: t.Number({ minimum: 0, maximum: 86400, default: 180 }),
+          max_same_screen: t.Number({ minimum: 0, maximum: 50, default: 4 }),
+          max_consecutive_errors: t.Optional(t.Number({ minimum: 1, maximum: 20 })),
+          max_repeat_actions: t.Optional(t.Number({ minimum: 0, maximum: 50 })),
+          step_delay_sec: t.Number({ minimum: 0.2, maximum: 10, default: 1.0 }),
+          confirm_sensitive_actions: t.Boolean({ default: true }),
+          loop_mode: t.Optional(t.Union([t.Literal("once"), t.Literal("count"), t.Literal("infinite")])),
+          target_rounds: t.Optional(t.Number({ minimum: 0, maximum: 100000 })),
+          round_delay_sec: t.Optional(t.Number({ minimum: 0, maximum: 3600 })),
+          rotate_ip_every: t.Optional(t.Number({ minimum: 0, maximum: 10000 })),
+          use_scrcpy: t.Optional(t.Boolean()),
+          use_ui_tree: t.Optional(t.Boolean()),
+          vlm_max_side: t.Optional(t.Number({ minimum: 480, maximum: 1920 })),
+          app_user_id: t.Optional(t.Union([t.Number({ minimum: 0, maximum: 99999 }), t.Null()])),
+          reasoning_effort: t.Optional(
+            t.Union([t.Literal(""), t.Literal("none"), t.Literal("low"), t.Literal("medium"), t.Literal("high")]),
+          ),
+        }),
+      },
+    )
+    .post(
+      "/api/agent/stop",
+      ({ body }) => {
+        agentManager.stop(body?.serial, body?.all);
+        return { status: "stop_requested" };
+      },
+      {
+        body: t.Optional(
+          t.Object({
+            serial: t.Optional(t.String()),
+            all: t.Optional(t.Boolean()),
+          }),
+        ),
+      },
+    )
+    .post(
+      "/api/agent/confirm",
+      ({ body }) => {
+        agentManager.confirm(body.approved, body.serial);
+        return { status: "ok" };
+      },
+      {
+        body: t.Object({
+          approved: t.Boolean(),
+          serial: t.Optional(t.String()),
+        }),
+      },
+    )
+    .get("/api/agent/state", ({ query }) => {
+      return agentManager.getState(query.since, query.serial);
+    })
+    .post(
+      "/api/agent/test-model",
+      async ({ body, set }) => {
+        const res = await agentManager.testModel(body);
+        if (!res.ok) {
+          set.status = 400;
+          return { detail: res.detail };
+        }
+        return res;
+      },
+      {
+        body: t.Object({
+          api_key: t.String(),
+          base_url: t.String(),
+          model: t.String(),
+        }),
+      },
+    );
+}

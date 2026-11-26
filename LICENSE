@@ -1,0 +1,29 @@
+Phone ADB Agent Source-Available License
+Copyright (c) 2026 EthanZhang (meet@hey-yx.com)
+All Rights Reserved.
+
+本软件源码公开供个人学习、技术研究与非商业性评估参考，但并非基于 MIT / Apache / GPL 等宽松开源协议发布。
+
+一、允许的使用范围（无需额外授权）
+1. 个人出于学习、研究或技术评估目的，查看、克隆或本地运行本软件的未修改版本。
+
+二、需要事先获得作者书面授权的行为
+未经作者（EthanZhang，联系邮箱：meet@hey-yx.com）事先书面同意，任何个人、团队或组织不得：
+1. 商业使用（Commercial Use）：将本软件（全部或部分）用于任何商业产品、商业服务、SaaS 平台、企业/商业团队内部生产业务、付费代运营、商业培训或任何直接/间接营利性用途；
+2. 二次开发与衍生（Derivative Works）：对本软件进行修改、适配、重构、二次开发、集成到其他项目中，或基于本软件制作衍生作品；
+3. 再分发（Redistribution）：以任何形式公开或私下再分发本软件的原始版本或修改版本（包括源码、构建产物或打包镜像）。
+
+三、授权联系
+如需商业授权、企业内部使用或基于本项目进行二次开发，请先联系作者并取得书面许可：
+- Email: meet@hey-yx.com
+- GitHub: https://github.com/hey-yx/phone-adb-agent
+
+四、免责声明
+本软件按“现状”（AS IS）提供，不作任何明示或暗示的担保（包括但不限于适销性、特定用途适用性及非侵权性）。在任何情况下，作者均不对因使用或无法使用本软件而导致的任何直接、间接、附带或衍生损害承担责任。
+
+---
+
+English Summary:
+This repository is source-available for personal study, research, and non-commercial evaluation of the unmodified Software only.
+Any commercial use, enterprise/business production deployment, modification, secondary development, creation of derivative works, or redistribution (in whole or in part) requires prior consultation with and written permission from the author (EthanZhang <meet@hey-yx.com>).
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
