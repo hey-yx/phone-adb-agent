@@ -36,16 +36,20 @@ export function TraceRow({ ev, animate = false }: TraceRowProps) {
       <td>
         <div>{ev.message || ""}</div>
         {ev.collected && (() => {
-          const c = ev.collected;
+          const c = ev.collected as Record<string, unknown>;
           const skip = new Set(["app_package", "tags", "comments"]);
+          const title = String(c.title ?? c["标题"] ?? "").trim();
+          const author = String(c.author ?? c["作者"] ?? c["作者昵称"] ?? "").trim();
+          const content = String(c.content ?? c["正文"] ?? c["正文内容"] ?? c["发帖正文"] ?? "").trim();
+          const base = [title ? `《${title}》` : "", author ? `@${author}` : "", content ? content.slice(0, 80) : ""].filter(
+            Boolean,
+          );
           const summary =
-            [c.title ? `《${c.title}》` : "", c.author ? `@${c.author}` : "", c.content ? c.content.slice(0, 80) : ""]
-              .filter(Boolean)
-              .join(" ") ||
+            base.join(" ") ||
             Object.entries(c)
               .filter(([k, v]) => !skip.has(k) && v !== undefined && v !== null && String(v).trim() !== "")
               .slice(0, 3)
-              .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(",") : String(v)}`)
+              .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(",") : typeof v === "object" ? JSON.stringify(v) : String(v)}`)
               .join(" · ");
           return summary ? <div className="trace-thought">{`采集：${summary}`}</div> : null;
         })()}

@@ -1,9 +1,105 @@
-export type TabId = "console" | "devices" | "settings" | "history" | "collected";
+export type TabId = "console" | "devices" | "settings" | "templates" | "personas" | "history";
 export type LoopMode = "once" | "count" | "infinite";
+export type CommentMode = "ai_only" | "library_only" | "hybrid";
 export type TraceFilter = "all" | "step" | "alert";
-export type HistorySubTab = "runs" | "templates" | "devices" | "telemetry";
+export type HistorySubTab = "runs" | "devices" | "telemetry";
+export type TemplatesSubTab = "tasks" | "collect" | "collected" | "profile";
 export type HistoryRunFilter = "all" | "finished" | "interrupted";
 export type ReasoningEffortLevel = "" | "none" | "low" | "medium" | "high";
+
+export type AvatarProviderId =
+  | "dicebear_lorelei"
+  | "picsum"
+  | "robohash_cats"
+  | "custom_api";
+
+export type NicknameStyleId =
+  | "mixed"
+  | "xhs_daily"
+  | "xhs_sweet"
+  | "xhs_blogger"
+  | "xhs_en_cn"
+  | "douyin_funny"
+  | "douyin_real"
+  | "douyin_city";
+
+export interface ProfileUpdateConfig {
+  enabled: boolean;
+  update_avatar: boolean;
+  update_nickname: boolean;
+  avatar_mode: "pool" | "api";
+  avatar_provider: AvatarProviderId;
+  avatar_custom_url?: string;
+  avatar_custom_json_path?: string;
+  avatar_group?: string;
+  nickname_mode: "pool" | "generate" | "custom_api";
+  nickname_style: NicknameStyleId;
+  nickname_custom_url?: string;
+  nickname_custom_json_path?: string;
+  cleanup_avatar?: boolean;
+}
+
+export interface AvatarProviderMeta {
+  id: AvatarProviderId;
+  label: string;
+  description: string;
+  requires_network?: boolean;
+  is_umami_style?: boolean;
+}
+
+export interface ProxyNetworkStatus {
+  detected: boolean;
+  proxy_url: string;
+  source: "env" | "macos_system" | "none";
+}
+
+export interface NicknameStyleMeta {
+  id: NicknameStyleId;
+  label: string;
+  platform: string;
+  description: string;
+  examples: string[];
+}
+
+export interface ProfileAvatarRecord {
+  id: number;
+  filename: string;
+  source: string;
+  group_name: string;
+  label: string;
+  use_count: number;
+  last_used_at: string | null;
+  last_used_serial: string;
+  enabled: number;
+  created_at: string;
+}
+
+export interface ProfileNicknameRecord {
+  id: number;
+  nickname: string;
+  style: NicknameStyleId;
+  source: string;
+  use_count: number;
+  last_used_at: string | null;
+  last_used_serial: string;
+  enabled: number;
+  created_at: string;
+}
+
+export interface CollectFieldSpec {
+  key: string;
+  label: string;
+}
+
+export interface CollectionTemplateRecord {
+  id: number;
+  name: string;
+  description: string;
+  fields: CollectFieldSpec[];
+  is_builtin: number;
+  created_at: string;
+  updated_at: string;
+}
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
@@ -51,12 +147,25 @@ export interface CollectedPostRecord {
   created_at: string;
 }
 
+export interface DiscoveredModelOption {
+  id: string;
+  label: string;
+  vision_confidence: "verified" | "inferred" | "unknown";
+  reasoning?: boolean;
+  free?: boolean;
+  owned_by?: string;
+}
+
 export interface ProviderPreset {
   id: string;
   label: string;
   base_url: string;
   default_model: string;
   notes: string;
+  source?: "local_service" | "env" | "builtin";
+  requires_api_key?: boolean;
+  detected_kind?: string;
+  models?: DiscoveredModelOption[];
 }
 
 export interface DeviceInfo {
@@ -152,6 +261,13 @@ export interface SavedTaskRecord {
   max_duration_sec?: number | null;
   use_scrcpy?: number | null;
   use_ui_tree?: number | null;
+  persona_id?: number | null;
+  library_id?: number | null;
+  comment_mode?: CommentMode | null;
+  promo_intent?: string;
+  collect_template_id?: number | null;
+  collect_fields?: CollectFieldSpec[];
+  profile_update?: ProfileUpdateConfig | null;
   created_at: string;
   updated_at: string;
 }
@@ -168,10 +284,56 @@ export interface TaskRunRecord {
   total_steps: number;
   status: string;
   summary: string;
+  persona_id?: number | null;
+  persona_name?: string;
+  library_id?: number | null;
+  comment_mode?: string;
+  promo_intent?: string;
+  collect_template_id?: number | null;
+  collect_template_name?: string;
+  collect_fields?: CollectFieldSpec[];
   started_at: string;
   ended_at: string | null;
   round_delay_sec?: number;
   rotate_ip_every?: number;
+}
+
+export interface PersonaRecord {
+  id: number;
+  name: string;
+  role_tag: string;
+  description: string;
+  tone_style: string;
+  comment_rules: string;
+  default_intent: string;
+  default_comment_mode: CommentMode;
+  default_library_id: number | null;
+  is_builtin: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CommentLibraryRecord {
+  id: number;
+  name: string;
+  description: string;
+  persona_id: number | null;
+  item_count: number;
+  enabled_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CommentItemRecord {
+  id: number;
+  library_id: number;
+  content: string;
+  scene_tag: string;
+  weight: number;
+  enabled: number;
+  use_count: number;
+  last_used_at: string | null;
+  created_at: string;
 }
 
 export interface TaskEventRecord {
@@ -294,6 +456,13 @@ export interface PreferencesState {
   vlmMaxSide: string;
   appUserId: string;
   reasoningEffort: ReasoningEffortLevel;
+  personaId: string;
+  libraryId: string;
+  commentMode: CommentMode;
+  promoIntent: string;
+  collectTemplateId: string;
+  collectFields: CollectFieldSpec[];
+  profileUpdate: ProfileUpdateConfig;
   previewMaxSize: string;
   previewMaxFps: string;
   previewBitrate: string;

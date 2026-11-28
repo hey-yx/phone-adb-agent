@@ -1,7 +1,30 @@
 import { Elysia, t } from "elysia";
 
+import { type CollectFieldSpec, normalizeCollectFieldSpecs } from "../agent";
 import type { AppDatabase } from "../db";
+import { normalizeProfileUpdateConfig, type ProfileUpdateConfig } from "../profile-assets";
 import { parsePositiveIntId } from "../utils";
+
+const profileUpdateSchema = t.Optional(
+  t.Union([
+    t.Null(),
+    t.Object({
+      enabled: t.Boolean(),
+      update_avatar: t.Optional(t.Boolean()),
+      update_nickname: t.Optional(t.Boolean()),
+      avatar_mode: t.Optional(t.Union([t.Literal("pool"), t.Literal("api")])),
+      avatar_provider: t.Optional(t.String()),
+      avatar_custom_url: t.Optional(t.String()),
+      avatar_custom_json_path: t.Optional(t.String()),
+      avatar_group: t.Optional(t.String()),
+      nickname_mode: t.Optional(t.Union([t.Literal("pool"), t.Literal("generate"), t.Literal("custom_api")])),
+      nickname_style: t.Optional(t.String()),
+      nickname_custom_url: t.Optional(t.String()),
+      nickname_custom_json_path: t.Optional(t.String()),
+      cleanup_avatar: t.Optional(t.Boolean()),
+    }),
+  ]),
+);
 
 const savedTaskBodySchema = t.Object({
   name: t.String(),
@@ -14,6 +37,17 @@ const savedTaskBodySchema = t.Object({
   max_duration_sec: t.Optional(t.Union([t.Number({ minimum: 0, maximum: 86400 }), t.Null()])),
   use_scrcpy: t.Optional(t.Union([t.Boolean(), t.Null()])),
   use_ui_tree: t.Optional(t.Union([t.Boolean(), t.Null()])),
+  persona_id: t.Optional(t.Union([t.Number({ minimum: 1 }), t.Null()])),
+  library_id: t.Optional(t.Union([t.Number({ minimum: 1 }), t.Null()])),
+  comment_mode: t.Optional(
+    t.Union([t.Literal("ai_only"), t.Literal("library_only"), t.Literal("hybrid"), t.Null()]),
+  ),
+  promo_intent: t.Optional(t.String()),
+  collect_template_id: t.Optional(t.Union([t.Number({ minimum: 1 }), t.Null()])),
+  collect_fields: t.Optional(
+    t.Array(t.Union([t.String(), t.Object({ key: t.String(), label: t.String() })])),
+  ),
+  profile_update: profileUpdateSchema,
 });
 
 function normalizeSavedTaskInput(body: {
@@ -27,6 +61,13 @@ function normalizeSavedTaskInput(body: {
   max_duration_sec?: number | null;
   use_scrcpy?: boolean | null;
   use_ui_tree?: boolean | null;
+  persona_id?: number | null;
+  library_id?: number | null;
+  comment_mode?: "ai_only" | "library_only" | "hybrid" | null;
+  promo_intent?: string;
+  collect_template_id?: number | null;
+  collect_fields?: Array<CollectFieldSpec | string>;
+  profile_update?: unknown;
 }) {
   const task = body.task.trim();
   const loopMode = body.loop_mode ?? "once";
@@ -55,6 +96,13 @@ function normalizeSavedTaskInput(body: {
     max_duration_sec: maxDurationSec,
     use_scrcpy: body.use_scrcpy ?? null,
     use_ui_tree: body.use_ui_tree ?? null,
+    persona_id: body.persona_id ?? null,
+    library_id: body.library_id ?? null,
+    comment_mode: body.comment_mode ?? null,
+    promo_intent: (body.promo_intent ?? "").trim(),
+    collect_template_id: body.collect_template_id ?? null,
+    collect_fields: normalizeCollectFieldSpecs(body.collect_fields),
+    profile_update: normalizeProfileUpdateConfig(body.profile_update) as ProfileUpdateConfig | null,
   };
 }
 
@@ -63,73 +111,112 @@ function csvCell(val: string): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-const BASE_COLLECTED_KEYS = new Set([
-  "title",
-  "author",
-  "content",
-  "tags",
-  "likes",
-  "collects",
-  "comments_count",
-  "publish_info",
-  "keyword",
-  "note_type",
-  "comments",
-  "app_package",
-]);
+const BASE_COLLECTED_ALIASES = {
+  keyword: ["keyword", "search_keyword", "query", "channel", "关键词", "搜索关键词", "当前搜索关键词"],
+  note_type: ["note_type", "type", "笔记类型", "内容类型"],
+  title: ["title", "headline", "标题", "笔记标题", "文章标题"],
+  author: ["author", "nickname", "user", "作者", "作者昵称", "发布者", "博主"],
+  content: ["content", "body", "desc", "text", "正文", "正文内容", "发帖正文", "发帖正文内容", "帖子正文", "内容"],
+  tags: ["tags", "topics", "topic_tags", "hashtags", "话题标签", "标签", "话题"],
+  likes: ["likes", "like_count", "likes_count", "点赞数", "点赞"],
+  collects: ["collects", "collect_count", "collects_count", "favorites", "收藏数", "收藏"],
+  comments_count: ["comments_count", "comment_count", "comments_num", "评论数", "评论数量"],
+  publish_info: ["publish_info", "publish_time", "post_time", "time", "location", "发布时间", "发布信息"],
+  comments: ["comments", "精选评论", "评论列表", "热评", "评论"],
+  app_package: ["app_package"],
+} as const;
 
-function parseRawCollectedExtras(rawJson: string): Record<string, string> {
+const BASE_COLLECTED_KEYS = new Set<string>(Object.values(BASE_COLLECTED_ALIASES).flat());
+
+function formatRawValue(v: unknown): string {
+  if (v === undefined || v === null) return "";
+  if (Array.isArray(v)) return v.map((item) => formatRawValue(item)).filter(Boolean).join(" ");
+  if (typeof v === "object") {
+    const serialized = JSON.stringify(v);
+    return serialized && serialized !== "{}" ? serialized : "";
+  }
+  return String(v).trim();
+}
+
+function parseRawObject(rawJson: string): Record<string, unknown> {
   if (!rawJson) return {};
   try {
-    const obj = JSON.parse(rawJson) as Record<string, unknown>;
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(obj)) {
-      if (BASE_COLLECTED_KEYS.has(k)) continue;
-      const val = Array.isArray(v) ? v.map(String).join(" ") : String(v ?? "").trim();
-      if (val) out[k] = val;
-    }
-    return out;
+    const obj = JSON.parse(rawJson) as unknown;
+    return obj && typeof obj === "object" && !Array.isArray(obj) ? (obj as Record<string, unknown>) : {};
   } catch {
     return {};
   }
 }
 
-function formatCollectedPostsCsv(posts: ReturnType<AppDatabase["listCollectedPosts"]>): string {
-  const stdColumns: Array<{ header: string; get: (p: ReturnType<AppDatabase["listCollectedPosts"]>[number]) => string }> = [
-    { header: "关键词", get: (p) => p.keyword },
-    { header: "类型", get: (p) => p.note_type },
-    { header: "标题", get: (p) => p.title },
-    { header: "作者", get: (p) => p.author },
-    { header: "正文内容", get: (p) => p.content },
+function pickRawAlias(rawObj: Record<string, unknown>, keys: readonly string[]): string {
+  for (const k of keys) {
+    if (k in rawObj) {
+      const val = formatRawValue(rawObj[k]);
+      if (val) return val;
+    }
+  }
+  return "";
+}
+
+function parseRawCollectedExtras(rawJson: string): Record<string, string> {
+  const obj = parseRawObject(rawJson);
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (BASE_COLLECTED_KEYS.has(k)) continue;
+    const val = formatRawValue(v);
+    if (val) out[k] = val;
+  }
+  return out;
+}
+
+function formatCollectedPostsCsv(
+  posts: ReturnType<AppDatabase["listCollectedPosts"]>,
+  fieldLabels: Map<string, string> = new Map(),
+): string {
+  const rawPerPost = posts.map((p) => parseRawObject(p.raw_json));
+  const stdColumns: Array<{
+    key: string;
+    header: string;
+    get: (p: ReturnType<AppDatabase["listCollectedPosts"]>[number], rawObj: Record<string, unknown>) => string;
+  }> = [
+    { key: "keyword", header: fieldLabels.get("keyword") || "关键词", get: (p, raw) => p.keyword || pickRawAlias(raw, BASE_COLLECTED_ALIASES.keyword) },
+    { key: "note_type", header: fieldLabels.get("note_type") || "类型", get: (p, raw) => p.note_type || pickRawAlias(raw, BASE_COLLECTED_ALIASES.note_type) },
+    { key: "title", header: fieldLabels.get("title") || "标题", get: (p, raw) => p.title || pickRawAlias(raw, BASE_COLLECTED_ALIASES.title) },
+    { key: "author", header: fieldLabels.get("author") || "作者", get: (p, raw) => p.author || pickRawAlias(raw, BASE_COLLECTED_ALIASES.author) },
+    { key: "content", header: fieldLabels.get("content") || "正文内容", get: (p, raw) => p.content || pickRawAlias(raw, BASE_COLLECTED_ALIASES.content) },
     {
-      header: "标签",
-      get: (p) => {
+      key: "tags",
+      header: fieldLabels.get("tags") || "标签",
+      get: (p, raw) => {
         try {
           const arr = JSON.parse(p.tags_json || "[]") as unknown[];
-          return Array.isArray(arr) ? arr.map(String).join(" ") : p.tags_json;
+          if (Array.isArray(arr) && arr.length) return arr.map(String).join(" ");
         } catch {
-          return p.tags_json;
+          if (p.tags_json && p.tags_json !== "[]") return p.tags_json;
         }
+        return pickRawAlias(raw, BASE_COLLECTED_ALIASES.tags);
       },
     },
-    { header: "点赞", get: (p) => p.likes },
-    { header: "收藏", get: (p) => p.collects },
-    { header: "评论数", get: (p) => p.comments_count },
-    { header: "补充信息", get: (p) => p.publish_info },
+    { key: "likes", header: fieldLabels.get("likes") || "点赞", get: (p, raw) => p.likes || pickRawAlias(raw, BASE_COLLECTED_ALIASES.likes) },
+    { key: "collects", header: fieldLabels.get("collects") || "收藏", get: (p, raw) => p.collects || pickRawAlias(raw, BASE_COLLECTED_ALIASES.collects) },
+    { key: "comments_count", header: fieldLabels.get("comments_count") || "评论数", get: (p, raw) => p.comments_count || pickRawAlias(raw, BASE_COLLECTED_ALIASES.comments_count) },
+    { key: "publish_info", header: fieldLabels.get("publish_info") || "补充信息", get: (p, raw) => p.publish_info || pickRawAlias(raw, BASE_COLLECTED_ALIASES.publish_info) },
     {
-      header: "精选评论",
-      get: (p) => {
+      key: "comments",
+      header: fieldLabels.get("comments") || "精选评论",
+      get: (p, raw) => {
         try {
           const arr = JSON.parse(p.comments_json || "[]") as unknown[];
-          return Array.isArray(arr) ? arr.map(String).join(" | ") : p.comments_json;
+          if (Array.isArray(arr) && arr.length) return arr.map(String).join(" | ");
         } catch {
-          return p.comments_json;
+          if (p.comments_json && p.comments_json !== "[]") return p.comments_json;
         }
+        return pickRawAlias(raw, BASE_COLLECTED_ALIASES.comments);
       },
     },
   ];
 
-  const activeStdCols = stdColumns.filter((col) => posts.some((p) => col.get(p).trim() !== ""));
+  const activeStdCols = stdColumns.filter((col) => posts.some((p, idx) => col.get(p, rawPerPost[idx] ?? {}).trim() !== ""));
   const extrasPerPost = posts.map((p) => parseRawCollectedExtras(p.raw_json));
   const extraKeys: string[] = [];
   const seenExtra = new Set<string>();
@@ -142,15 +229,24 @@ function formatCollectedPostsCsv(posts: ReturnType<AppDatabase["listCollectedPos
     }
   }
 
-  const header = ["ID", "任务ID", "设备", "应用", ...activeStdCols.map((c) => c.header), ...extraKeys, "采集时间"];
+  const header = [
+    "ID",
+    "任务ID",
+    "设备",
+    "应用",
+    ...activeStdCols.map((c) => c.header),
+    ...extraKeys.map((k) => fieldLabels.get(k) || k),
+    "采集时间",
+  ];
   const rows = posts.map((p, idx) => {
+    const rawObj = rawPerPost[idx] ?? {};
     const ex = extrasPerPost[idx] ?? {};
     return [
       String(p.id),
       p.run_id ? String(p.run_id) : "",
       p.serial,
-      p.app_package,
-      ...activeStdCols.map((c) => c.get(p)),
+      p.app_package || pickRawAlias(rawObj, BASE_COLLECTED_ALIASES.app_package),
+      ...activeStdCols.map((c) => c.get(p, rawObj)),
       ...extraKeys.map((k) => ex[k] ?? ""),
       p.created_at,
     ]
@@ -287,6 +383,13 @@ export function createHistoryRoutes(db: AppDatabase) {
       db.deleteSavedTask(id);
       return { status: "deleted" };
     })
+    .post("/api/tasks/saved/seed-defaults", () => {
+      const res = db.seedDefaultSavedTasks();
+      return {
+        ...res,
+        tasks: db.listSavedTasks(),
+      };
+    })
     .get("/api/collected", ({ query, set }) => {
       const runIdRaw = typeof query.run_id === "string" ? query.run_id.trim() : "";
       let runId: number | undefined;
@@ -325,7 +428,34 @@ export function createHistoryRoutes(db: AppDatabase) {
           },
         });
       }
-      return new Response(formatCollectedPostsCsv(posts), {
+      return new Response(
+        formatCollectedPostsCsv(
+          posts,
+          (() => {
+            const labels = new Map<string, string>();
+            if (runId !== undefined) {
+              const run = db.getTaskRun(runId);
+              if (run) {
+                for (const f of run.collect_fields) {
+                  if (f.label) labels.set(f.key, f.label);
+                }
+              }
+              return labels;
+            }
+            for (const tpl of db.listCollectionTemplates()) {
+              for (const f of tpl.fields) {
+                if (f.label && !labels.has(f.key)) labels.set(f.key, f.label);
+              }
+            }
+            for (const run of db.listTaskRuns(200)) {
+              for (const f of run.collect_fields) {
+                if (f.label) labels.set(f.key, f.label);
+              }
+            }
+            return labels;
+          })(),
+        ),
+        {
         headers: {
           "Content-Type": "text/csv; charset=utf-8",
           "Content-Disposition": `attachment; filename="collected-posts${suffix}.csv"`,

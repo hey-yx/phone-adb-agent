@@ -2,7 +2,28 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-import type { CollectedPostPayload } from "./agent";
+import {
+  type CollectedPostPayload,
+  type CollectFieldSpec,
+  normalizeCollectFieldSpecs,
+} from "./agent";
+import {
+  type CommentItemRecord,
+  type CommentLibraryRecord,
+  type CommentMode,
+  DEFAULT_LIBRARY_SEEDS,
+  DEFAULT_PERSONA_SEEDS,
+  normalizeCommentMode,
+  type PersonaRecord,
+} from "./personas";
+import {
+  deleteAvatarFile,
+  type NicknameStyleId,
+  normalizeNicknameStyle,
+  normalizeProfileUpdateConfig,
+  type ProfileUpdateConfig,
+} from "./profile-assets";
+import { type LoadedSeedResult, loadSeedConfig, type SavedTaskSeedSpec } from "./seed";
 
 export interface DeviceHistoryRecord {
   id: number;
@@ -26,6 +47,146 @@ export interface IpLogRecord {
   created_at: string;
 }
 
+export interface CollectionTemplateRecord {
+  id: number;
+  name: string;
+  description: string;
+  fields: CollectFieldSpec[];
+  is_builtin: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export const DEFAULT_COLLECTION_TEMPLATE_SEEDS: Array<{
+  name: string;
+  description: string;
+  fields: CollectFieldSpec[];
+}> = [
+  {
+    name: "图文笔记采集",
+    description: "适用于图文/社区类笔记采集（如小红书等），内部统一英文键名、前端展示中文标签。",
+    fields: [
+      { key: "keyword", label: "关键词" },
+      { key: "title", label: "标题" },
+      { key: "author", label: "作者昵称" },
+      { key: "content", label: "正文内容" },
+      { key: "tags", label: "话题标签" },
+      { key: "likes", label: "点赞数" },
+      { key: "collects", label: "收藏数" },
+      { key: "comments_count", label: "评论数" },
+      { key: "publish_info", label: "发布时间" },
+      { key: "region", label: "地区" },
+    ],
+  },
+  {
+    name: "电商商品比价",
+    description: "适用于闲鱼、淘宝、拼多多等电商或二手商品信息采集。",
+    fields: [
+      { key: "keyword", label: "搜索词" },
+      { key: "product_name", label: "商品名称" },
+      { key: "price", label: "价格" },
+      { key: "shop_name", label: "店铺/卖家" },
+      { key: "sales", label: "销量/想要" },
+      { key: "condition", label: "成色/规格" },
+      { key: "region", label: "发货地" },
+    ],
+  },
+];
+
+export const DEFAULT_SAVED_TASK_SEEDS: SavedTaskSeedSpec[] = [
+  {
+    name: "示例：推荐流快慢节奏浏览与互动",
+    task: "打开目标短视频/社区 App，先在屏幕偏左下或偏右下安全空白区上滑浏览（避开广告按钮与右侧图标栏）：不感兴趣或广告直接快速划走；遇到感兴趣内容再慢下来看至约 20%~30% 后决定点赞或打开评论区发一条自然中文评论（点赞或打开评论区最多尝试 2 次，未打开直接上滑跳过）。",
+    loop_mode: "count",
+    target_rounds: 5,
+    round_delay_sec: 3,
+    rotate_ip_every: 0,
+    persona_name: "真实体验分享者",
+    library_name: "通用互动共鸣库",
+    comment_mode: "hybrid",
+    promo_intent: "",
+  },
+  {
+    name: "示例：图文笔记关键词采集",
+    task: "打开小红书搜索目标关键词，依次点开前 3~5 篇真实分享笔记：先上滑浏览完整正文，再通过 collect 动作按已绑定的采集限制采集当前笔记内容（同一篇仅采集一次），最后返回桌面。",
+    loop_mode: "count",
+    target_rounds: 3,
+    round_delay_sec: 3,
+    rotate_ip_every: 0,
+    collect_template_name: "图文笔记采集",
+  },
+  {
+    name: "示例：电商商品搜索比价采集",
+    task: "打开目标电商/二手 App 搜索指定商品，依次点开前 5 个符合条件的商品详情页，通过 collect 动作按已绑定的采集限制采集商品信息（同一商品仅采集一次），全部完成后返回桌面。",
+    loop_mode: "once",
+    target_rounds: 1,
+    round_delay_sec: 2,
+    rotate_ip_every: 0,
+    collect_template_name: "电商商品比价",
+  },
+  {
+    name: "示例：自动更新小红书昵称与头像",
+    task: "打开小红书，点击底部导航栏右下角「我」进入个人主页，点击「编辑资料」：1) 点击头像栏选择「从相册选择」，直接选中相册中最新第 1 张照片并确认裁剪保存；2) 点击「名字」栏，清空旧昵称后填入本轮注入的目标新昵称并保存；完成后返回个人主页确认生效。",
+    loop_mode: "once",
+    target_rounds: 1,
+    round_delay_sec: 2,
+    rotate_ip_every: 0,
+    profile_update: {
+      enabled: true,
+      update_avatar: true,
+      update_nickname: true,
+      avatar_mode: "pool",
+      avatar_provider: "dicebear_lorelei",
+      nickname_mode: "pool",
+      nickname_style: "xhs_daily",
+      cleanup_avatar: true,
+    },
+  },
+  {
+    name: "示例：自动更新抖音昵称与头像",
+    task: "打开抖音，点击底部导航栏右下角「我」进入个人主页，点击「编辑资料」：1) 点击「更换头像」并选择「从相册选择」，直接选中相册中最新第 1 张照片并确认裁剪保存；2) 点击「名字」栏，清空旧昵称后填入本轮注入的目标新昵称并保存；完成后返回个人主页确认生效。",
+    loop_mode: "once",
+    target_rounds: 1,
+    round_delay_sec: 2,
+    rotate_ip_every: 0,
+    profile_update: {
+      enabled: true,
+      update_avatar: true,
+      update_nickname: true,
+      avatar_mode: "pool",
+      avatar_provider: "picsum",
+      nickname_mode: "pool",
+      nickname_style: "douyin_real",
+      cleanup_avatar: true,
+    },
+  },
+];
+
+export interface ProfileAvatarRecord {
+  id: number;
+  filename: string;
+  source: string;
+  group_name: string;
+  label: string;
+  use_count: number;
+  last_used_at: string | null;
+  last_used_serial: string;
+  enabled: number;
+  created_at: string;
+}
+
+export interface ProfileNicknameRecord {
+  id: number;
+  nickname: string;
+  style: NicknameStyleId;
+  source: string;
+  use_count: number;
+  last_used_at: string | null;
+  last_used_serial: string;
+  enabled: number;
+  created_at: string;
+}
+
 export interface SavedTaskRecord {
   id: number;
   name: string;
@@ -38,6 +199,13 @@ export interface SavedTaskRecord {
   max_duration_sec: number | null;
   use_scrcpy: number | null;
   use_ui_tree: number | null;
+  persona_id: number | null;
+  library_id: number | null;
+  comment_mode: CommentMode | null;
+  promo_intent: string;
+  collect_template_id: number | null;
+  collect_fields: CollectFieldSpec[];
+  profile_update: ProfileUpdateConfig | null;
   created_at: string;
   updated_at: string;
 }
@@ -54,6 +222,14 @@ export interface TaskRunRecord {
   total_steps: number;
   status: string;
   summary: string;
+  persona_id: number | null;
+  persona_name: string;
+  library_id: number | null;
+  comment_mode: string;
+  promo_intent: string;
+  collect_template_id: number | null;
+  collect_template_name: string;
+  collect_fields: CollectFieldSpec[];
   started_at: string;
   ended_at: string | null;
 }
@@ -143,10 +319,57 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function parseCollectFieldsJson(raw: unknown): CollectFieldSpec[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    return normalizeCollectFieldSpecs(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function hydrateCollectionTemplate(row: Record<string, unknown>): CollectionTemplateRecord {
+  const { fields_json, ...rest } = row;
+  return {
+    ...(rest as unknown as Omit<CollectionTemplateRecord, "fields">),
+    fields: parseCollectFieldsJson(fields_json),
+  };
+}
+
+function parseProfileUpdateJson(raw: unknown): ProfileUpdateConfig | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    return normalizeProfileUpdateConfig(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function hydrateSavedTask(row: Record<string, unknown>): SavedTaskRecord {
+  const { collect_fields_json, profile_update_json, ...rest } = row;
+  return {
+    ...(rest as unknown as Omit<SavedTaskRecord, "collect_fields" | "profile_update">),
+    collect_fields: parseCollectFieldsJson(collect_fields_json),
+    profile_update: parseProfileUpdateJson(profile_update_json),
+  };
+}
+
+function hydrateTaskRun(row: Record<string, unknown>): TaskRunRecord {
+  const { collect_fields_json, ...rest } = row;
+  return {
+    ...(rest as unknown as Omit<TaskRunRecord, "collect_fields">),
+    collect_fields: parseCollectFieldsJson(collect_fields_json),
+  };
+}
+
 export class AppDatabase {
   readonly db: Database;
+  readonly dbPath: string;
+  private readonly seedPathOption?: string | null;
 
-  constructor(dbPath = "data/phone-agent.db") {
+  constructor(dbPath = "data/phone-agent.db", options: { seedPath?: string | null } = {}) {
+    this.dbPath = dbPath;
+    this.seedPathOption = options.seedPath;
     if (dbPath !== ":memory:") {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
@@ -280,6 +503,86 @@ export class AppDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_collected_posts_run_id ON collected_posts(run_id);
       CREATE INDEX IF NOT EXISTS idx_collected_posts_created_at ON collected_posts(id DESC);
+
+      CREATE TABLE IF NOT EXISTS app_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS personas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        role_tag TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        tone_style TEXT NOT NULL DEFAULT '',
+        comment_rules TEXT NOT NULL DEFAULT '',
+        default_intent TEXT NOT NULL DEFAULT '',
+        default_comment_mode TEXT NOT NULL DEFAULT 'hybrid',
+        default_library_id INTEGER DEFAULT NULL,
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS comment_libraries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        persona_id INTEGER DEFAULT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE SET NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS comment_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        library_id INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        scene_tag TEXT NOT NULL DEFAULT '',
+        weight INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        use_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at TEXT DEFAULT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (library_id) REFERENCES comment_libraries(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_comment_items_library_id ON comment_items(library_id);
+
+      CREATE TABLE IF NOT EXISTS collection_templates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        fields_json TEXT NOT NULL DEFAULT '[]',
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS profile_avatars (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        filename TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'upload',
+        group_name TEXT NOT NULL DEFAULT '',
+        label TEXT NOT NULL DEFAULT '',
+        use_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at TEXT DEFAULT NULL,
+        last_used_serial TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS profile_nicknames (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nickname TEXT NOT NULL UNIQUE,
+        style TEXT NOT NULL DEFAULT 'mixed',
+        source TEXT NOT NULL DEFAULT 'seed',
+        use_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at TEXT DEFAULT NULL,
+        last_used_serial TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
     `);
 
     const savedCols = this.db.query("PRAGMA table_info(saved_tasks)").all() as Array<{ name: string }>;
@@ -296,12 +599,229 @@ export class AppDatabase {
     if (!savedColNames.has("use_ui_tree")) {
       this.db.exec("ALTER TABLE saved_tasks ADD COLUMN use_ui_tree INTEGER DEFAULT NULL;");
     }
+    if (!savedColNames.has("persona_id")) {
+      this.db.exec("ALTER TABLE saved_tasks ADD COLUMN persona_id INTEGER DEFAULT NULL;");
+    }
+    if (!savedColNames.has("library_id")) {
+      this.db.exec("ALTER TABLE saved_tasks ADD COLUMN library_id INTEGER DEFAULT NULL;");
+    }
+    if (!savedColNames.has("comment_mode")) {
+      this.db.exec("ALTER TABLE saved_tasks ADD COLUMN comment_mode TEXT DEFAULT NULL;");
+    }
+    if (!savedColNames.has("promo_intent")) {
+      this.db.exec("ALTER TABLE saved_tasks ADD COLUMN promo_intent TEXT NOT NULL DEFAULT '';");
+    }
+    if (!savedColNames.has("collect_fields_json")) {
+      this.db.exec("ALTER TABLE saved_tasks ADD COLUMN collect_fields_json TEXT NOT NULL DEFAULT '[]';");
+    }
+    if (!savedColNames.has("collect_template_id")) {
+      this.db.exec("ALTER TABLE saved_tasks ADD COLUMN collect_template_id INTEGER DEFAULT NULL;");
+    }
+    if (!savedColNames.has("profile_update_json")) {
+      this.db.exec("ALTER TABLE saved_tasks ADD COLUMN profile_update_json TEXT NOT NULL DEFAULT '';");
+    }
+
+    const runCols = this.db.query("PRAGMA table_info(task_runs)").all() as Array<{ name: string }>;
+    const runColNames = new Set(runCols.map((c) => c.name));
+    if (!runColNames.has("persona_id")) {
+      this.db.exec("ALTER TABLE task_runs ADD COLUMN persona_id INTEGER DEFAULT NULL;");
+    }
+    if (!runColNames.has("persona_name")) {
+      this.db.exec("ALTER TABLE task_runs ADD COLUMN persona_name TEXT NOT NULL DEFAULT '';");
+    }
+    if (!runColNames.has("library_id")) {
+      this.db.exec("ALTER TABLE task_runs ADD COLUMN library_id INTEGER DEFAULT NULL;");
+    }
+    if (!runColNames.has("comment_mode")) {
+      this.db.exec("ALTER TABLE task_runs ADD COLUMN comment_mode TEXT NOT NULL DEFAULT '';");
+    }
+    if (!runColNames.has("promo_intent")) {
+      this.db.exec("ALTER TABLE task_runs ADD COLUMN promo_intent TEXT NOT NULL DEFAULT '';");
+    }
+    if (!runColNames.has("collect_fields_json")) {
+      this.db.exec("ALTER TABLE task_runs ADD COLUMN collect_fields_json TEXT NOT NULL DEFAULT '[]';");
+    }
+    if (!runColNames.has("collect_template_id")) {
+      this.db.exec("ALTER TABLE task_runs ADD COLUMN collect_template_id INTEGER DEFAULT NULL;");
+    }
+    if (!runColNames.has("collect_template_name")) {
+      this.db.exec("ALTER TABLE task_runs ADD COLUMN collect_template_name TEXT NOT NULL DEFAULT '';");
+    }
 
     const eventCols = this.db.query("PRAGMA table_info(task_events)").all() as Array<{ name: string }>;
     const eventColNames = new Set(eventCols.map((c) => c.name));
     if (!eventColNames.has("metrics_json")) {
       this.db.exec("ALTER TABLE task_events ADD COLUMN metrics_json TEXT NOT NULL DEFAULT '';");
     }
+
+    const personaCols = this.db.query("PRAGMA table_info(personas)").all() as Array<{ name: string }>;
+    const personaColNames = new Set(personaCols.map((c) => c.name));
+    if (!personaColNames.has("default_library_id")) {
+      this.db.exec("ALTER TABLE personas ADD COLUMN default_library_id INTEGER DEFAULT NULL;");
+    }
+
+    this.seedDefaultsIfNeeded();
+  }
+
+  private seedDefaultsIfNeeded(): void {
+    const loaded = loadSeedConfig(this.seedPathOption, this.dbPath);
+    let injectedPersonas = 0;
+    let injectedLibraries = 0;
+    let injectedCollect = 0;
+    let injectedTasks = 0;
+
+    const meta = this.db
+      .query("SELECT value FROM app_meta WHERE key = 'seeded_personas_v1'")
+      .get() as { value: string } | null;
+    if (!meta) {
+      const existingCount =
+        (this.db.query("SELECT COUNT(*) AS cnt FROM personas").get() as { cnt: number } | null)?.cnt ?? 0;
+      if (existingCount === 0) {
+        const res = this.seedDefaultPersonas(loaded);
+        injectedPersonas = res.added_personas;
+        injectedLibraries = res.added_libraries;
+      }
+      this.db.query("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_personas_v1', '1')").run();
+    }
+
+    const collectMeta = this.db
+      .query("SELECT value FROM app_meta WHERE key = 'seeded_collect_templates_v1'")
+      .get() as { value: string } | null;
+    if (!collectMeta) {
+      const existingCollectCount =
+        (this.db.query("SELECT COUNT(*) AS cnt FROM collection_templates").get() as { cnt: number } | null)?.cnt ?? 0;
+      if (existingCollectCount === 0) {
+        const res = this.seedDefaultCollectionTemplates(loaded);
+        injectedCollect = res.added;
+      }
+      this.db.query("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_collect_templates_v1', '1')").run();
+    }
+
+    const savedTaskMeta = this.db
+      .query("SELECT value FROM app_meta WHERE key = 'seeded_saved_tasks_v1'")
+      .get() as { value: string } | null;
+    if (!savedTaskMeta) {
+      const existingTasksCount =
+        (this.db.query("SELECT COUNT(*) AS cnt FROM saved_tasks").get() as { cnt: number } | null)?.cnt ?? 0;
+      if (existingTasksCount === 0) {
+        const res = this.seedDefaultSavedTasks(loaded);
+        injectedTasks = res.added;
+      }
+      this.db.query("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_saved_tasks_v1', '1')").run();
+      this.db.query("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_profile_tasks_v1', '1')").run();
+    } else if (!loaded.config?.saved_tasks?.length) {
+      const profileTasksMeta = this.db
+        .query("SELECT value FROM app_meta WHERE key = 'seeded_profile_tasks_v1'")
+        .get() as { value: string } | null;
+      if (!profileTasksMeta) {
+        const existingNames = new Set(this.listSavedTasks(500).map((t) => t.name));
+        for (const seed of DEFAULT_SAVED_TASK_SEEDS) {
+          if (!seed.profile_update?.enabled || existingNames.has(seed.name)) continue;
+          this.saveTaskTemplate({
+            name: seed.name,
+            task: seed.task,
+            loop_mode: seed.loop_mode ?? "once",
+            target_rounds: seed.target_rounds ?? 1,
+            round_delay_sec: seed.round_delay_sec ?? 2,
+            rotate_ip_every: seed.rotate_ip_every ?? 0,
+            profile_update: seed.profile_update,
+          });
+          injectedTasks++;
+        }
+        this.db.query("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_profile_tasks_v1', '1')").run();
+      }
+    }
+
+    if (!loaded.config?.saved_tasks?.length) {
+      const profileBackfillMeta = this.db
+        .query("SELECT value FROM app_meta WHERE key = 'seeded_profile_tasks_v2'")
+        .get() as { value: string } | null;
+      if (!profileBackfillMeta) {
+        const now = nowIso();
+        for (const seed of DEFAULT_SAVED_TASK_SEEDS) {
+          if (!seed.profile_update?.enabled) continue;
+          const normalized = normalizeProfileUpdateConfig(seed.profile_update);
+          if (!normalized) continue;
+          this.db
+            .query(
+              "UPDATE saved_tasks SET profile_update_json = ?, updated_at = ? WHERE name = ? AND (profile_update_json IS NULL OR trim(profile_update_json) = '')",
+            )
+            .run(JSON.stringify(normalized), now, seed.name);
+        }
+        this.db.query("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_profile_tasks_v2', '1')").run();
+      }
+    }
+
+    const totalInjected = injectedPersonas + injectedLibraries + injectedCollect + injectedTasks;
+    if (totalInjected > 0 && (this.dbPath !== ":memory:" || loaded.source)) {
+      const sourceLabel = loaded.source ?? "builtin defaults";
+      console.log(
+        `[seed] Initialized from ${sourceLabel}: personas=${injectedPersonas}, libraries=${injectedLibraries}, collect_templates=${injectedCollect}, saved_tasks=${injectedTasks}`,
+      );
+    }
+  }
+
+  seedDefaultPersonas(loaded?: LoadedSeedResult): { added_personas: number; added_libraries: number } {
+    const effectiveLoaded = loaded ?? loadSeedConfig(this.seedPathOption, this.dbPath);
+    const personaSeeds = effectiveLoaded.config?.personas?.length
+      ? effectiveLoaded.config.personas
+      : DEFAULT_PERSONA_SEEDS;
+    const librarySeeds = effectiveLoaded.config?.comment_libraries?.length
+      ? effectiveLoaded.config.comment_libraries
+      : DEFAULT_LIBRARY_SEEDS;
+
+    const existingPersonas = this.listPersonas();
+    const personaIdByName = new Map<string, number>();
+    for (const p of existingPersonas) {
+      personaIdByName.set(p.name, p.id);
+    }
+    let addedPersonas = 0;
+    for (const seed of personaSeeds) {
+      if (personaIdByName.has(seed.name)) continue;
+      const created = this.createPersona({ ...seed, is_builtin: !effectiveLoaded.source });
+      personaIdByName.set(created.name, created.id);
+      addedPersonas++;
+    }
+
+    const existingLibraries = this.listCommentLibraries();
+    const libIdByName = new Map<string, number>();
+    for (const l of existingLibraries) {
+      libIdByName.set(l.name, l.id);
+    }
+    let addedLibraries = 0;
+    for (const libSeed of librarySeeds) {
+      if (libIdByName.has(libSeed.name)) continue;
+      const personaId = libSeed.personaName ? (personaIdByName.get(libSeed.personaName) ?? null) : null;
+      const createdLib = this.createCommentLibrary({
+        name: libSeed.name,
+        description: libSeed.description,
+        persona_id: personaId,
+      });
+      this.createCommentItemsBulk(
+        createdLib.id,
+        libSeed.items.map((item) => ({
+          content: item.content,
+          scene_tag: item.scene_tag,
+          weight: item.weight ?? 1,
+          enabled: true,
+        })),
+      );
+      libIdByName.set(createdLib.name, createdLib.id);
+      addedLibraries++;
+    }
+
+    for (const seed of personaSeeds) {
+      if (!seed.defaultLibraryName) continue;
+      const pid = personaIdByName.get(seed.name);
+      const lid = libIdByName.get(seed.defaultLibraryName);
+      if (pid && lid) {
+        const personaRow = this.getPersona(pid);
+        if (personaRow && personaRow.default_library_id === null) {
+          this.db.query("UPDATE personas SET default_library_id = ? WHERE id = ?").run(lid, pid);
+        }
+      }
+    }
+    return { added_personas: addedPersonas, added_libraries: addedLibraries };
   }
 
   upsertDevice(input: {
@@ -398,12 +918,22 @@ export class AppDatabase {
     max_duration_sec?: number | null;
     use_scrcpy?: boolean | null;
     use_ui_tree?: boolean | null;
+    persona_id?: number | null;
+    library_id?: number | null;
+    comment_mode?: CommentMode | null;
+    promo_intent?: string;
+    collect_template_id?: number | null;
+    collect_fields?: Array<CollectFieldSpec | string>;
+    profile_update?: ProfileUpdateConfig | null;
   }): SavedTaskRecord {
     const now = nowIso();
+    const collectFieldsJson = JSON.stringify(normalizeCollectFieldSpecs(input.collect_fields));
+    const normalizedProfileUpdate = normalizeProfileUpdateConfig(input.profile_update);
+    const profileUpdateJson = normalizedProfileUpdate ? JSON.stringify(normalizedProfileUpdate) : "";
     const res = this.db
       .query(
-        `INSERT INTO saved_tasks (name, task, loop_mode, target_rounds, round_delay_sec, rotate_ip_every, max_steps, max_duration_sec, use_scrcpy, use_ui_tree, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO saved_tasks (name, task, loop_mode, target_rounds, round_delay_sec, rotate_ip_every, max_steps, max_duration_sec, use_scrcpy, use_ui_tree, persona_id, library_id, comment_mode, promo_intent, collect_template_id, collect_fields_json, profile_update_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -416,18 +946,27 @@ export class AppDatabase {
         input.max_duration_sec ?? null,
         input.use_scrcpy === undefined || input.use_scrcpy === null ? null : input.use_scrcpy ? 1 : 0,
         input.use_ui_tree === undefined || input.use_ui_tree === null ? null : input.use_ui_tree ? 1 : 0,
+        input.persona_id ?? null,
+        input.library_id ?? null,
+        input.comment_mode ?? null,
+        input.promo_intent ?? "",
+        input.collect_template_id ?? null,
+        collectFieldsJson,
+        profileUpdateJson,
         now,
         now,
       );
-    return this.db
+    const row = this.db
       .query("SELECT * FROM saved_tasks WHERE id = ?")
-      .get(Number(res.lastInsertRowid)) as SavedTaskRecord;
+      .get(Number(res.lastInsertRowid)) as Record<string, unknown>;
+    return hydrateSavedTask(row);
   }
 
   listSavedTasks(limit = 50): SavedTaskRecord[] {
-    return this.db
+    const rows = this.db
       .query("SELECT * FROM saved_tasks ORDER BY updated_at DESC, id DESC LIMIT ?")
-      .all(limit) as SavedTaskRecord[];
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map(hydrateSavedTask);
   }
 
   updateSavedTask(
@@ -443,12 +982,22 @@ export class AppDatabase {
       max_duration_sec?: number | null;
       use_scrcpy?: boolean | null;
       use_ui_tree?: boolean | null;
+      persona_id?: number | null;
+      library_id?: number | null;
+      comment_mode?: CommentMode | null;
+      promo_intent?: string;
+      collect_template_id?: number | null;
+      collect_fields?: Array<CollectFieldSpec | string>;
+      profile_update?: ProfileUpdateConfig | null;
     },
   ): SavedTaskRecord | null {
+    const collectFieldsJson = JSON.stringify(normalizeCollectFieldSpecs(input.collect_fields));
+    const normalizedProfileUpdate = normalizeProfileUpdateConfig(input.profile_update);
+    const profileUpdateJson = normalizedProfileUpdate ? JSON.stringify(normalizedProfileUpdate) : "";
     const res = this.db
       .query(
         `UPDATE saved_tasks
-         SET name = ?, task = ?, loop_mode = ?, target_rounds = ?, round_delay_sec = ?, rotate_ip_every = ?, max_steps = ?, max_duration_sec = ?, use_scrcpy = ?, use_ui_tree = ?, updated_at = ?
+         SET name = ?, task = ?, loop_mode = ?, target_rounds = ?, round_delay_sec = ?, rotate_ip_every = ?, max_steps = ?, max_duration_sec = ?, use_scrcpy = ?, use_ui_tree = ?, persona_id = ?, library_id = ?, comment_mode = ?, promo_intent = ?, collect_template_id = ?, collect_fields_json = ?, profile_update_json = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -462,13 +1011,19 @@ export class AppDatabase {
         input.max_duration_sec ?? null,
         input.use_scrcpy === undefined || input.use_scrcpy === null ? null : input.use_scrcpy ? 1 : 0,
         input.use_ui_tree === undefined || input.use_ui_tree === null ? null : input.use_ui_tree ? 1 : 0,
+        input.persona_id ?? null,
+        input.library_id ?? null,
+        input.comment_mode ?? null,
+        input.promo_intent ?? "",
+        input.collect_template_id ?? null,
+        collectFieldsJson,
+        profileUpdateJson,
         nowIso(),
         id,
       );
     if (res.changes === 0) return null;
-    return (
-      (this.db.query("SELECT * FROM saved_tasks WHERE id = ?").get(id) as SavedTaskRecord | null) ?? null
-    );
+    const row = this.db.query("SELECT * FROM saved_tasks WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return row ? hydrateSavedTask(row) : null;
   }
 
   deleteSavedTask(id: number): void {
@@ -482,11 +1037,20 @@ export class AppDatabase {
     base_url: string;
     loop_mode: "once" | "count" | "infinite";
     target_rounds: number;
+    persona_id?: number | null;
+    persona_name?: string;
+    library_id?: number | null;
+    comment_mode?: string;
+    promo_intent?: string;
+    collect_template_id?: number | null;
+    collect_template_name?: string;
+    collect_fields?: Array<CollectFieldSpec | string>;
   }): number {
+    const collectFieldsJson = JSON.stringify(normalizeCollectFieldSpecs(input.collect_fields));
     const res = this.db
       .query(
-        `INSERT INTO task_runs (serial, task, model, base_url, loop_mode, target_rounds, started_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO task_runs (serial, task, model, base_url, loop_mode, target_rounds, persona_id, persona_name, library_id, comment_mode, promo_intent, collect_template_id, collect_template_name, collect_fields_json, started_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.serial,
@@ -495,6 +1059,14 @@ export class AppDatabase {
         input.base_url,
         input.loop_mode,
         input.target_rounds,
+        input.persona_id ?? null,
+        input.persona_name ?? "",
+        input.library_id ?? null,
+        input.comment_mode ?? "",
+        input.promo_intent ?? "",
+        input.collect_template_id ?? null,
+        input.collect_template_name ?? "",
+        collectFieldsJson,
         nowIso(),
       );
     return Number(res.lastInsertRowid);
@@ -718,11 +1290,15 @@ export class AppDatabase {
   }
 
   listTaskRuns(limit = 40): TaskRunRecord[] {
-    return this.db.query("SELECT * FROM task_runs ORDER BY id DESC LIMIT ?").all(limit) as TaskRunRecord[];
+    const rows = this.db.query("SELECT * FROM task_runs ORDER BY id DESC LIMIT ?").all(limit) as Array<
+      Record<string, unknown>
+    >;
+    return rows.map(hydrateTaskRun);
   }
 
   getTaskRun(runId: number): TaskRunRecord | null {
-    return this.db.query("SELECT * FROM task_runs WHERE id = ?").get(runId) as TaskRunRecord | null;
+    const row = this.db.query("SELECT * FROM task_runs WHERE id = ?").get(runId) as Record<string, unknown> | null;
+    return row ? hydrateTaskRun(row) : null;
   }
 
   countTaskEvents(runId: number): number {
@@ -797,6 +1373,142 @@ export class AppDatabase {
       .get(Number(res.lastInsertRowid)) as CollectedPostRecord;
   }
 
+  /** Inserts a collected post or merges richer fields into an existing row from the same run. */
+  upsertCollectedPost(input: {
+    run_id: number;
+    serial: string;
+    payload: CollectedPostPayload;
+    previousPayload?: CollectedPostPayload;
+  }): { record: CollectedPostRecord; inserted: boolean } {
+    const p = input.payload;
+    const title = (p.title ?? "").trim();
+    const author = (p.author ?? "").trim();
+    const content = (p.content ?? "").trim();
+    const appPkg = (p.app_package ?? "").trim();
+    let existing: CollectedPostRecord | null = null;
+    if (title && author) {
+      existing = this.db
+        .query(
+          `SELECT * FROM collected_posts
+           WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
+             AND LOWER(TRIM(title)) = LOWER(?) AND LOWER(TRIM(author)) = LOWER(?)
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(input.run_id, appPkg, title, author) as CollectedPostRecord | null;
+    } else if (title && content) {
+      existing = this.db
+        .query(
+          `SELECT * FROM collected_posts
+           WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
+             AND LOWER(TRIM(title)) = LOWER(?) AND LOWER(TRIM(content)) = LOWER(?)
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(input.run_id, appPkg, title, content) as CollectedPostRecord | null;
+    } else if (content) {
+      existing = this.db
+        .query(
+          `SELECT * FROM collected_posts
+           WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
+             AND LOWER(TRIM(content)) = LOWER(?)
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(input.run_id, appPkg, content) as CollectedPostRecord | null;
+    } else {
+      const matchPayloads = input.previousPayload ? [input.previousPayload, p] : [p];
+      for (const candidate of matchPayloads) {
+        existing = this.db
+          .query(
+            `SELECT * FROM collected_posts
+             WHERE run_id = ? AND raw_json = ?
+             ORDER BY id DESC LIMIT 1`,
+          )
+          .get(input.run_id, JSON.stringify(candidate)) as CollectedPostRecord | null;
+        if (existing) break;
+      }
+    }
+    if (!existing) {
+      return { record: this.saveCollectedPost(input), inserted: true };
+    }
+
+    const pickText = (oldVal: string, newVal: string | undefined, preferLonger = false): string => {
+      const nv = (newVal ?? "").trim();
+      if (!nv) return oldVal;
+      if (!oldVal) return nv;
+      if (preferLonger && nv.length > oldVal.length + 5) return nv;
+      return oldVal;
+    };
+    const mergeJsonArr = (oldJson: string, incoming: string[] | undefined): string => {
+      let oldArr: string[] = [];
+      try {
+        const parsed = JSON.parse(oldJson || "[]");
+        if (Array.isArray(parsed)) oldArr = parsed.map(String);
+      } catch {
+        // ignore malformed json
+      }
+      const merged = Array.from(new Set([...oldArr, ...(incoming ?? [])]));
+      return JSON.stringify(merged);
+    };
+
+    const nextKeyword = pickText(existing.keyword, p.keyword);
+    const nextNoteType = pickText(existing.note_type, p.note_type);
+    const nextContent = pickText(existing.content, p.content, true);
+    const nextTagsJson = mergeJsonArr(existing.tags_json, p.tags);
+    const nextLikes = pickText(existing.likes, p.likes);
+    const nextCollects = pickText(existing.collects, p.collects);
+    const nextCommentsCount = pickText(existing.comments_count, p.comments_count);
+    const nextPublishInfo = pickText(existing.publish_info, p.publish_info);
+    const nextCommentsJson = mergeJsonArr(existing.comments_json, p.comments);
+
+    let mergedRaw: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(existing.raw_json || "{}") as Record<string, unknown>;
+      if (parsed && typeof parsed === "object") mergedRaw = { ...parsed };
+    } catch {
+      // ignore malformed json
+    }
+    for (const [k, v] of Object.entries(p)) {
+      if (v === undefined || v === null) continue;
+      if (!(k in mergedRaw) || !mergedRaw[k]) {
+        mergedRaw[k] = v;
+      }
+    }
+    if (nextKeyword) mergedRaw.keyword = nextKeyword;
+    if (nextNoteType) mergedRaw.note_type = nextNoteType;
+    if (nextContent) mergedRaw.content = nextContent;
+    if (nextLikes) mergedRaw.likes = nextLikes;
+    if (nextCollects) mergedRaw.collects = nextCollects;
+    if (nextCommentsCount) mergedRaw.comments_count = nextCommentsCount;
+    if (nextPublishInfo) mergedRaw.publish_info = nextPublishInfo;
+    mergedRaw.tags = JSON.parse(nextTagsJson);
+    mergedRaw.comments = JSON.parse(nextCommentsJson);
+
+    this.db
+      .query(
+        `UPDATE collected_posts
+         SET keyword = ?, note_type = ?, content = ?, tags_json = ?, likes = ?, collects = ?,
+             comments_count = ?, publish_info = ?, comments_json = ?, raw_json = ?
+         WHERE id = ?`,
+      )
+      .run(
+        nextKeyword,
+        nextNoteType,
+        nextContent,
+        nextTagsJson,
+        nextLikes,
+        nextCollects,
+        nextCommentsCount,
+        nextPublishInfo,
+        nextCommentsJson,
+        JSON.stringify(mergedRaw),
+        existing.id,
+      );
+
+    const updated = this.db
+      .query("SELECT * FROM collected_posts WHERE id = ?")
+      .get(existing.id) as CollectedPostRecord;
+    return { record: updated, inserted: false };
+  }
+
   listCollectedPosts(options?: { runId?: number; limit?: number }): CollectedPostRecord[] {
     const limit = Math.min(2000, Math.max(1, Math.round(options?.limit ?? 200)));
     if (options?.runId !== undefined) {
@@ -828,5 +1540,641 @@ export class AppDatabase {
       return;
     }
     this.db.query("DELETE FROM collected_posts").run();
+  }
+
+  // --- Personas & Comment Libraries ---
+
+  listPersonas(): PersonaRecord[] {
+    return this.db
+      .query("SELECT * FROM personas ORDER BY is_builtin DESC, updated_at DESC, id DESC")
+      .all() as PersonaRecord[];
+  }
+
+  getPersona(id: number): PersonaRecord | null {
+    return (this.db.query("SELECT * FROM personas WHERE id = ?").get(id) as PersonaRecord | null) ?? null;
+  }
+
+  createPersona(input: {
+    name: string;
+    role_tag?: string;
+    description?: string;
+    tone_style?: string;
+    comment_rules?: string;
+    default_intent?: string;
+    default_comment_mode?: CommentMode;
+    default_library_id?: number | null;
+    is_builtin?: boolean;
+  }): PersonaRecord {
+    const now = nowIso();
+    const res = this.db
+      .query(
+        `INSERT INTO personas (name, role_tag, description, tone_style, comment_rules, default_intent, default_comment_mode, default_library_id, is_builtin, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.name.trim(),
+        (input.role_tag ?? "").trim(),
+        (input.description ?? "").trim(),
+        (input.tone_style ?? "").trim(),
+        (input.comment_rules ?? "").trim(),
+        (input.default_intent ?? "").trim(),
+        normalizeCommentMode(input.default_comment_mode, "hybrid"),
+        input.default_library_id ?? null,
+        input.is_builtin ? 1 : 0,
+        now,
+        now,
+      );
+    return this.getPersona(Number(res.lastInsertRowid))!;
+  }
+
+  updatePersona(
+    id: number,
+    input: {
+      name: string;
+      role_tag?: string;
+      description?: string;
+      tone_style?: string;
+      comment_rules?: string;
+      default_intent?: string;
+      default_comment_mode?: CommentMode;
+      default_library_id?: number | null;
+    },
+  ): PersonaRecord | null {
+    const existing = this.getPersona(id);
+    if (!existing) return null;
+    const nextDefaultLib =
+      input.default_library_id !== undefined ? input.default_library_id : existing.default_library_id;
+    const res = this.db
+      .query(
+        `UPDATE personas
+         SET name = ?, role_tag = ?, description = ?, tone_style = ?, comment_rules = ?, default_intent = ?, default_comment_mode = ?, default_library_id = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        input.name.trim(),
+        (input.role_tag ?? "").trim(),
+        (input.description ?? "").trim(),
+        (input.tone_style ?? "").trim(),
+        (input.comment_rules ?? "").trim(),
+        (input.default_intent ?? "").trim(),
+        normalizeCommentMode(input.default_comment_mode, "hybrid"),
+        nextDefaultLib ?? null,
+        nowIso(),
+        id,
+      );
+    if (res.changes === 0) return null;
+    return this.getPersona(id);
+  }
+
+  deletePersona(id: number): boolean {
+    const res = this.db.query("DELETE FROM personas WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  listCommentLibraries(): CommentLibraryRecord[] {
+    return this.db
+      .query(
+        `SELECT l.*,
+                COUNT(i.id) AS item_count,
+                COALESCE(SUM(CASE WHEN i.enabled = 1 THEN 1 ELSE 0 END), 0) AS enabled_count
+         FROM comment_libraries l
+         LEFT JOIN comment_items i ON i.library_id = l.id
+         GROUP BY l.id
+         ORDER BY l.updated_at DESC, l.id DESC`,
+      )
+      .all() as CommentLibraryRecord[];
+  }
+
+  getCommentLibrary(id: number): CommentLibraryRecord | null {
+    return (
+      (this.db
+        .query(
+          `SELECT l.*,
+                  COUNT(i.id) AS item_count,
+                  COALESCE(SUM(CASE WHEN i.enabled = 1 THEN 1 ELSE 0 END), 0) AS enabled_count
+           FROM comment_libraries l
+           LEFT JOIN comment_items i ON i.library_id = l.id
+           WHERE l.id = ?
+           GROUP BY l.id`,
+        )
+        .get(id) as CommentLibraryRecord | null) ?? null
+    );
+  }
+
+  createCommentLibrary(input: {
+    name: string;
+    description?: string;
+    persona_id?: number | null;
+  }): CommentLibraryRecord {
+    const now = nowIso();
+    const res = this.db
+      .query(
+        `INSERT INTO comment_libraries (name, description, persona_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(input.name.trim(), (input.description ?? "").trim(), input.persona_id ?? null, now, now);
+    const createdId = Number(res.lastInsertRowid);
+    if (input.persona_id) {
+      const p = this.getPersona(input.persona_id);
+      if (p && p.default_library_id === null) {
+        this.db.query("UPDATE personas SET default_library_id = ? WHERE id = ?").run(createdId, p.id);
+      }
+    }
+    return this.getCommentLibrary(createdId)!;
+  }
+
+  updateCommentLibrary(
+    id: number,
+    input: {
+      name: string;
+      description?: string;
+      persona_id?: number | null;
+    },
+  ): CommentLibraryRecord | null {
+    const res = this.db
+      .query(
+        `UPDATE comment_libraries
+         SET name = ?, description = ?, persona_id = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(input.name.trim(), (input.description ?? "").trim(), input.persona_id ?? null, nowIso(), id);
+    if (res.changes === 0) return null;
+    return this.getCommentLibrary(id);
+  }
+
+  deleteCommentLibrary(id: number): boolean {
+    this.db.query("UPDATE personas SET default_library_id = NULL WHERE default_library_id = ?").run(id);
+    const res = this.db.query("DELETE FROM comment_libraries WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  listCommentItems(libraryId: number, enabledOnly = false): CommentItemRecord[] {
+    if (enabledOnly) {
+      return this.db
+        .query("SELECT * FROM comment_items WHERE library_id = ? AND enabled = 1 ORDER BY use_count ASC, weight DESC, id ASC")
+        .all(libraryId) as CommentItemRecord[];
+    }
+    return this.db
+      .query("SELECT * FROM comment_items WHERE library_id = ? ORDER BY enabled DESC, weight DESC, id DESC")
+      .all(libraryId) as CommentItemRecord[];
+  }
+
+  getCommentItem(id: number): CommentItemRecord | null {
+    return (this.db.query("SELECT * FROM comment_items WHERE id = ?").get(id) as CommentItemRecord | null) ?? null;
+  }
+
+  createCommentItem(input: {
+    library_id: number;
+    content: string;
+    scene_tag?: string;
+    weight?: number;
+    enabled?: boolean;
+  }): CommentItemRecord {
+    const now = nowIso();
+    const weight = Math.min(10, Math.max(1, Math.round(input.weight ?? 1)));
+    const enabled = input.enabled === false ? 0 : 1;
+    const res = this.db
+      .query(
+        `INSERT INTO comment_items (library_id, content, scene_tag, weight, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(input.library_id, input.content.trim(), (input.scene_tag ?? "").trim(), weight, enabled, now);
+    this.db.query("UPDATE comment_libraries SET updated_at = ? WHERE id = ?").run(now, input.library_id);
+    return this.getCommentItem(Number(res.lastInsertRowid))!;
+  }
+
+  createCommentItemsBulk(
+    libraryId: number,
+    items: Array<{ content: string; scene_tag?: string; weight?: number; enabled?: boolean }>,
+  ): CommentItemRecord[] {
+    const now = nowIso();
+    const insertStmt = this.db.query(
+      `INSERT INTO comment_items (library_id, content, scene_tag, weight, enabled, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    const created: CommentItemRecord[] = [];
+    const tx = this.db.transaction(() => {
+      for (const item of items) {
+        const content = item.content.trim();
+        if (!content) continue;
+        const weight = Math.min(10, Math.max(1, Math.round(item.weight ?? 1)));
+        const enabled = item.enabled === false ? 0 : 1;
+        const res = insertStmt.run(libraryId, content, (item.scene_tag ?? "").trim(), weight, enabled, now);
+        const row = this.getCommentItem(Number(res.lastInsertRowid));
+        if (row) created.push(row);
+      }
+      if (created.length > 0) {
+        this.db.query("UPDATE comment_libraries SET updated_at = ? WHERE id = ?").run(now, libraryId);
+      }
+    });
+    tx();
+    return created;
+  }
+
+  updateCommentItem(
+    id: number,
+    input: {
+      content?: string;
+      scene_tag?: string;
+      weight?: number;
+      enabled?: boolean;
+    },
+  ): CommentItemRecord | null {
+    const existing = this.getCommentItem(id);
+    if (!existing) return null;
+    const content = input.content !== undefined ? input.content.trim() : existing.content;
+    if (!content) return null;
+    const sceneTag = input.scene_tag !== undefined ? input.scene_tag.trim() : existing.scene_tag;
+    const weight =
+      input.weight !== undefined ? Math.min(10, Math.max(1, Math.round(input.weight))) : existing.weight;
+    const enabled = input.enabled !== undefined ? (input.enabled ? 1 : 0) : existing.enabled;
+    this.db
+      .query("UPDATE comment_items SET content = ?, scene_tag = ?, weight = ?, enabled = ? WHERE id = ?")
+      .run(content, sceneTag, weight, enabled, id);
+    this.db.query("UPDATE comment_libraries SET updated_at = ? WHERE id = ?").run(nowIso(), existing.library_id);
+    return this.getCommentItem(id);
+  }
+
+  deleteCommentItem(id: number): boolean {
+    const existing = this.getCommentItem(id);
+    if (!existing) return false;
+    const res = this.db.query("DELETE FROM comment_items WHERE id = ?").run(id);
+    if (res.changes > 0) {
+      this.db.query("UPDATE comment_libraries SET updated_at = ? WHERE id = ?").run(nowIso(), existing.library_id);
+      return true;
+    }
+    return false;
+  }
+
+  markCommentItemUsed(id: number): void {
+    this.db
+      .query("UPDATE comment_items SET use_count = use_count + 1, last_used_at = ? WHERE id = ?")
+      .run(nowIso(), id);
+  }
+
+  resetLibraryUsage(libraryId: number): void {
+    this.db.query("UPDATE comment_items SET use_count = 0, last_used_at = NULL WHERE library_id = ?").run(libraryId);
+  }
+
+  // --- Collection Field Templates ---
+
+  listCollectionTemplates(): CollectionTemplateRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM collection_templates ORDER BY is_builtin DESC, updated_at DESC, id DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map(hydrateCollectionTemplate);
+  }
+
+  getCollectionTemplate(id: number): CollectionTemplateRecord | null {
+    const row = this.db
+      .query("SELECT * FROM collection_templates WHERE id = ?")
+      .get(id) as Record<string, unknown> | null;
+    return row ? hydrateCollectionTemplate(row) : null;
+  }
+
+  createCollectionTemplate(input: {
+    name: string;
+    description?: string;
+    fields: Array<CollectFieldSpec | string>;
+    is_builtin?: boolean;
+  }): CollectionTemplateRecord {
+    const now = nowIso();
+    const fieldsJson = JSON.stringify(normalizeCollectFieldSpecs(input.fields));
+    const res = this.db
+      .query(
+        `INSERT INTO collection_templates (name, description, fields_json, is_builtin, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.name.trim(),
+        (input.description ?? "").trim(),
+        fieldsJson,
+        input.is_builtin ? 1 : 0,
+        now,
+        now,
+      );
+    return this.getCollectionTemplate(Number(res.lastInsertRowid))!;
+  }
+
+  updateCollectionTemplate(
+    id: number,
+    input: {
+      name: string;
+      description?: string;
+      fields: Array<CollectFieldSpec | string>;
+    },
+  ): CollectionTemplateRecord | null {
+    const fieldsJson = JSON.stringify(normalizeCollectFieldSpecs(input.fields));
+    const res = this.db
+      .query(
+        `UPDATE collection_templates
+         SET name = ?, description = ?, fields_json = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(input.name.trim(), (input.description ?? "").trim(), fieldsJson, nowIso(), id);
+    if (res.changes === 0) return null;
+    return this.getCollectionTemplate(id);
+  }
+
+  deleteCollectionTemplate(id: number): boolean {
+    const res = this.db.query("DELETE FROM collection_templates WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  seedDefaultCollectionTemplates(loaded?: LoadedSeedResult): { added: number } {
+    const effectiveLoaded = loaded ?? loadSeedConfig(this.seedPathOption, this.dbPath);
+    const templateSeeds = effectiveLoaded.config?.collection_templates?.length
+      ? effectiveLoaded.config.collection_templates
+      : DEFAULT_COLLECTION_TEMPLATE_SEEDS;
+
+    const existing = this.listCollectionTemplates();
+    const names = new Set(existing.map((t) => t.name));
+    let added = 0;
+    for (const seed of templateSeeds) {
+      if (names.has(seed.name)) continue;
+      this.createCollectionTemplate({ ...seed, is_builtin: !effectiveLoaded.source });
+      names.add(seed.name);
+      added++;
+    }
+    return { added };
+  }
+
+  seedDefaultSavedTasks(loaded?: LoadedSeedResult): { added: number } {
+    const effectiveLoaded = loaded ?? loadSeedConfig(this.seedPathOption, this.dbPath);
+    const taskSeeds = effectiveLoaded.config?.saved_tasks?.length
+      ? effectiveLoaded.config.saved_tasks
+      : DEFAULT_SAVED_TASK_SEEDS;
+
+    const existingNames = new Set(this.listSavedTasks(500).map((t) => t.name));
+    const personaIdByName = new Map(this.listPersonas().map((p) => [p.name, p.id]));
+    const libraryIdByName = new Map(this.listCommentLibraries().map((l) => [l.name, l.id]));
+    const collectTplByName = new Map(this.listCollectionTemplates().map((c) => [c.name, c]));
+
+    let added = 0;
+    for (const seed of taskSeeds) {
+      if (existingNames.has(seed.name)) continue;
+      const personaId = seed.persona_name ? (personaIdByName.get(seed.persona_name) ?? null) : null;
+      const libraryId = seed.library_name ? (libraryIdByName.get(seed.library_name) ?? null) : null;
+      const collectTpl = seed.collect_template_name ? (collectTplByName.get(seed.collect_template_name) ?? null) : null;
+      const collectFields =
+        seed.collect_fields && seed.collect_fields.length > 0
+          ? seed.collect_fields
+          : collectTpl
+            ? collectTpl.fields
+            : [];
+
+      this.saveTaskTemplate({
+        name: seed.name,
+        task: seed.task,
+        loop_mode: seed.loop_mode ?? "once",
+        target_rounds: seed.target_rounds ?? 1,
+        round_delay_sec: seed.round_delay_sec ?? 2,
+        rotate_ip_every: seed.rotate_ip_every ?? 0,
+        max_steps: seed.max_steps ?? null,
+        max_duration_sec: seed.max_duration_sec ?? null,
+        use_scrcpy: seed.use_scrcpy ?? null,
+        use_ui_tree: seed.use_ui_tree ?? null,
+        persona_id: personaId,
+        library_id: libraryId,
+        comment_mode: seed.comment_mode ?? null,
+        promo_intent: seed.promo_intent ?? "",
+        collect_template_id: collectTpl ? collectTpl.id : null,
+        collect_fields: collectFields,
+        profile_update: seed.profile_update ?? null,
+      });
+      existingNames.add(seed.name);
+      added++;
+    }
+    return { added };
+  }
+
+  // --- Profile Avatars & Nicknames Pool ---
+
+  listProfileAvatars(groupName?: string): ProfileAvatarRecord[] {
+    const cleanGroup = groupName?.trim();
+    if (cleanGroup) {
+      return this.db
+        .query("SELECT * FROM profile_avatars WHERE group_name = ? ORDER BY id DESC")
+        .all(cleanGroup) as ProfileAvatarRecord[];
+    }
+    return this.db.query("SELECT * FROM profile_avatars ORDER BY id DESC").all() as ProfileAvatarRecord[];
+  }
+
+  getProfileAvatar(id: number): ProfileAvatarRecord | null {
+    return (this.db.query("SELECT * FROM profile_avatars WHERE id = ?").get(id) as ProfileAvatarRecord | null) ?? null;
+  }
+
+  createProfileAvatar(input: {
+    filename: string;
+    source?: string;
+    group_name?: string;
+    label?: string;
+    enabled?: boolean;
+  }): ProfileAvatarRecord {
+    const now = nowIso();
+    const res = this.db
+      .query(
+        `INSERT INTO profile_avatars (filename, source, group_name, label, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.filename.trim(),
+        (input.source ?? "upload").trim(),
+        (input.group_name ?? "").trim(),
+        (input.label ?? "").trim(),
+        input.enabled === false ? 0 : 1,
+        now,
+      );
+    return this.getProfileAvatar(Number(res.lastInsertRowid))!;
+  }
+
+  deleteProfileAvatar(id: number): boolean {
+    const existing = this.getProfileAvatar(id);
+    if (!existing) return false;
+    const res = this.db.query("DELETE FROM profile_avatars WHERE id = ?").run(id);
+    if (res.changes > 0) {
+      deleteAvatarFile(existing.filename);
+      return true;
+    }
+    return false;
+  }
+
+  pickNextProfileAvatar(groupName?: string): ProfileAvatarRecord | null {
+    const cleanGroup = groupName?.trim();
+    if (cleanGroup) {
+      const grouped = this.db
+        .query(
+          "SELECT * FROM profile_avatars WHERE enabled = 1 AND group_name = ? ORDER BY use_count ASC, RANDOM() LIMIT 1",
+        )
+        .get(cleanGroup) as ProfileAvatarRecord | null;
+      if (grouped) return grouped;
+    }
+    return (
+      (this.db
+        .query("SELECT * FROM profile_avatars WHERE enabled = 1 ORDER BY use_count ASC, RANDOM() LIMIT 1")
+        .get() as ProfileAvatarRecord | null) ?? null
+    );
+  }
+
+  markProfileAvatarUsed(id: number, serial = ""): void {
+    this.db
+      .query("UPDATE profile_avatars SET use_count = use_count + 1, last_used_at = ?, last_used_serial = ? WHERE id = ?")
+      .run(nowIso(), serial.trim(), id);
+  }
+
+  resetProfileAvatarUsage(): void {
+    this.db.query("UPDATE profile_avatars SET use_count = 0, last_used_at = NULL, last_used_serial = ''").run();
+  }
+
+  clearProfileAvatars(usedOnly = false): number {
+    const rows = (
+      usedOnly
+        ? this.db.query("SELECT id, filename FROM profile_avatars WHERE use_count > 0").all()
+        : this.db.query("SELECT id, filename FROM profile_avatars").all()
+    ) as Array<{ id: number; filename: string }>;
+    for (const row of rows) {
+      deleteAvatarFile(row.filename);
+    }
+    const res = usedOnly
+      ? this.db.query("DELETE FROM profile_avatars WHERE use_count > 0").run()
+      : this.db.query("DELETE FROM profile_avatars").run();
+    return res.changes;
+  }
+
+  clearGeneratedProfileAvatars(excludeIds: number[] = []): number {
+    const cleanIds = excludeIds.filter((id) => Number.isInteger(id) && id > 0);
+    const placeholders = cleanIds.map(() => "?").join(", ");
+    const whereClause =
+      cleanIds.length > 0 ? `source != 'upload' AND id NOT IN (${placeholders})` : "source != 'upload'";
+    const rows = this.db
+      .query(`SELECT id, filename FROM profile_avatars WHERE ${whereClause}`)
+      .all(...cleanIds) as Array<{ id: number; filename: string }>;
+    for (const row of rows) {
+      deleteAvatarFile(row.filename);
+    }
+    const res = this.db.query(`DELETE FROM profile_avatars WHERE ${whereClause}`).run(...cleanIds);
+    return res.changes;
+  }
+
+  listProfileNicknames(style?: string): ProfileNicknameRecord[] {
+    const cleanStyle = style?.trim();
+    if (cleanStyle && cleanStyle !== "all" && cleanStyle !== "mixed") {
+      return this.db
+        .query("SELECT * FROM profile_nicknames WHERE style = ? ORDER BY use_count ASC, id DESC")
+        .all(cleanStyle) as ProfileNicknameRecord[];
+    }
+    return this.db
+      .query("SELECT * FROM profile_nicknames ORDER BY use_count ASC, id DESC")
+      .all() as ProfileNicknameRecord[];
+  }
+
+  getProfileNickname(id: number): ProfileNicknameRecord | null {
+    return (this.db.query("SELECT * FROM profile_nicknames WHERE id = ?").get(id) as ProfileNicknameRecord | null) ?? null;
+  }
+
+  createProfileNicknamesBulk(
+    items: Array<{ nickname: string; style?: NicknameStyleId | string; source?: string; enabled?: boolean }>,
+  ): { added: number; items: ProfileNicknameRecord[] } {
+    const now = nowIso();
+    const insertStmt = this.db.query(
+      `INSERT OR IGNORE INTO profile_nicknames (nickname, style, source, enabled, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    const created: ProfileNicknameRecord[] = [];
+    const tx = this.db.transaction(() => {
+      for (const item of items) {
+        const nickname = item.nickname.trim();
+        if (!nickname) continue;
+        const style = normalizeNicknameStyle(item.style, "mixed");
+        const source = (item.source ?? "manual").trim();
+        const enabled = item.enabled === false ? 0 : 1;
+        const res = insertStmt.run(nickname, style, source, enabled, now);
+        if (res.changes > 0) {
+          const row = this.getProfileNickname(Number(res.lastInsertRowid));
+          if (row) created.push(row);
+        }
+      }
+    });
+    tx();
+    return { added: created.length, items: created };
+  }
+
+  deleteProfileNickname(id: number): boolean {
+    const res = this.db.query("DELETE FROM profile_nicknames WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  pickNextProfileNickname(style?: NicknameStyleId | string): ProfileNicknameRecord | null {
+    const cleanStyle = style?.trim();
+    if (cleanStyle && cleanStyle !== "mixed" && cleanStyle !== "all") {
+      const styled = this.db
+        .query(
+          "SELECT * FROM profile_nicknames WHERE enabled = 1 AND style = ? ORDER BY use_count ASC, RANDOM() LIMIT 1",
+        )
+        .get(cleanStyle) as ProfileNicknameRecord | null;
+      if (styled) return styled;
+    }
+    return (
+      (this.db
+        .query("SELECT * FROM profile_nicknames WHERE enabled = 1 ORDER BY use_count ASC, RANDOM() LIMIT 1")
+        .get() as ProfileNicknameRecord | null) ?? null
+    );
+  }
+
+  markProfileNicknameUsed(id: number, serial = ""): void {
+    this.db
+      .query("UPDATE profile_nicknames SET use_count = use_count + 1, last_used_at = ?, last_used_serial = ? WHERE id = ?")
+      .run(nowIso(), serial.trim(), id);
+  }
+
+  resetProfileNicknameUsage(): void {
+    this.db.query("UPDATE profile_nicknames SET use_count = 0, last_used_at = NULL, last_used_serial = ''").run();
+  }
+
+  clearProfileNicknames(opts: { style?: string; usedOnly?: boolean } = {}): number {
+    const conditions: string[] = [];
+    const params: Array<string> = [];
+    const cleanStyle = opts.style?.trim();
+    if (cleanStyle && cleanStyle !== "all" && cleanStyle !== "mixed") {
+      conditions.push("style = ?");
+      params.push(cleanStyle);
+    }
+    if (opts.usedOnly) {
+      conditions.push("use_count > 0");
+    }
+    const whereClause = conditions.length > 0 ? ` WHERE ${conditions.join(" AND ")}` : "";
+    const res = this.db.query(`DELETE FROM profile_nicknames${whereClause}`).run(...params);
+    return res.changes;
+  }
+
+  replaceGeneratedProfileNicknames(
+    items: Array<{ nickname: string; style?: NicknameStyleId | string; source?: string; enabled?: boolean }>,
+  ): { added: number; items: ProfileNicknameRecord[] } {
+    const tx = this.db.transaction(() => {
+      this.db.query("DELETE FROM profile_nicknames WHERE source != 'manual'").run();
+      return this.createProfileNicknamesBulk(items);
+    });
+    return tx();
+  }
+
+  applySeedConfig(seedPath?: string | null): {
+    source: string;
+    added_personas: number;
+    added_libraries: number;
+    added_collect_templates: number;
+    added_saved_tasks: number;
+  } {
+    const effectivePath = seedPath !== undefined ? seedPath : this.seedPathOption;
+    const loaded = loadSeedConfig(effectivePath, this.dbPath);
+    const personaRes = this.seedDefaultPersonas(loaded);
+    const collectRes = this.seedDefaultCollectionTemplates(loaded);
+    const taskRes = this.seedDefaultSavedTasks(loaded);
+    return {
+      source: loaded.source ?? "builtin defaults",
+      added_personas: personaRes.added_personas,
+      added_libraries: personaRes.added_libraries,
+      added_collect_templates: collectRes.added,
+      added_saved_tasks: taskRes.added,
+    };
   }
 }

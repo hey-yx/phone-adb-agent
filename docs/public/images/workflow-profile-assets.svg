@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
+  <rect width="960" height="300" rx="8" fill="#ffffff" stroke="#dddddd" stroke-width="1.5"/>
+  <text x="32" y="38" font-size="18" font-weight="700" fill="#161616">账号资料自动更新（头像池 + 昵称池）工作流</text>
+  <text x="32" y="60" font-size="13" fill="#525866">启动任务前自动完成去 EXIF 哈希抖动、ADB 推入相册首位与目标昵称注入，无需手机端打开浏览器下载</text>
+
+  <!-- Left: Asset Sources & Pool -->
+  <rect x="32" y="84" width="256" height="58" rx="6" fill="#f2f3ff" stroke="#0052d9"/>
+  <text x="48" y="107" font-size="13" font-weight="700" fill="#0052d9">1. 头像池（4 源 + 本地上传）</text>
+  <text x="48" y="127" font-size="11.5" fill="#525866">DiceBear 离线 / Picsum 实拍 / 猫猫 / 自定义 API</text>
+
+  <rect x="32" y="152" width="256" height="58" rx="6" fill="#fafbfd" stroke="#6f7686"/>
+  <text x="48" y="175" font-size="13" font-weight="700" fill="#161616">2. 昵称池（3 方式 + 8 风格）</text>
+  <text x="48" y="195" font-size="11.5" fill="#525866">离线素人词库 / AI 主题起名 / 外部 API / 批量导入</text>
+
+  <rect x="32" y="220" width="256" height="58" rx="6" fill="#fff1e9" stroke="#954500"/>
+  <text x="48" y="243" font-size="13" font-weight="700" fill="#954500">3. 使用次数轮换（SQLite）</text>
+  <text x="48" y="263" font-size="11.5" fill="#525866">优先挑最少使用项，降低重复与账号风控风险</text>
+
+  <!-- Arrows Left -> Center -->
+  <path d="M 288 113 L 318 113 L 318 181 L 340 181" fill="none" stroke="#0052d9" stroke-width="2"/>
+  <line x1="288" y1="181" x2="340" y2="181" stroke="#6f7686" stroke-width="2"/>
+  <path d="M 288 249 L 318 249 L 318 181" fill="none" stroke="#954500" stroke-width="2"/>
+  <polygon points="338,175 348,181 338,187" fill="#0052d9"/>
+
+  <!-- Center: Pre-run Injection -->
+  <rect x="350" y="92" width="292" height="178" rx="6" fill="#fafbfd" stroke="#0052d9" stroke-width="2"/>
+  <text x="496" y="118" font-size="14.5" font-weight="700" fill="#161616" text-anchor="middle">任务启动前自动预处理</text>
+
+  <rect x="366" y="132" width="260" height="68" rx="4" fill="#e3f9e9"/>
+  <text x="378" y="152" font-size="12" font-weight="700" fill="#006c45">头像预处理与 ADB 推机</text>
+  <text x="378" y="170" font-size="11" fill="#161616">• 512px 去 EXIF JPEG + 微裁切哈希抖动</text>
+  <text x="378" y="187" font-size="11" fill="#161616">• adb push 至主/分身相册并广播置顶首位</text>
+
+  <rect x="366" y="208" width="260" height="48" rx="4" fill="#f2f3ff"/>
+  <text x="378" y="227" font-size="12" font-weight="700" fill="#0052d9">目标昵称与规则注入</text>
+  <text x="378" y="244" font-size="11" fill="#161616">• 注入唯一新昵称与限次/审核异常处理</text>
+
+  <!-- Arrow Center -> Right -->
+  <line x1="642" y1="181" x2="674" y2="181" stroke="#0052d9" stroke-width="2.5"/>
+  <polygon points="674,175 684,181 674,187" fill="#0052d9"/>
+
+  <!-- Right: Execution & Cleanup -->
+  <rect x="686" y="98" width="242" height="166" rx="6" fill="#e3f9e9" stroke="#2a6645" stroke-width="1.5"/>
+  <text x="807" y="126" font-size="14.5" font-weight="700" fill="#006c45" text-anchor="middle">AI 自动改资料与善后</text>
+  <text x="704" y="154" font-size="12" fill="#161616">1. 进入 App「编辑资料」页</text>
+  <text x="704" y="177" font-size="12" fill="#161616">2. 选相册最新第 1 张图并保存</text>
+  <text x="704" y="200" font-size="12" fill="#161616">3. 清空旧昵称并填入目标昵称</text>
+  <text x="704" y="223" font-size="12" fill="#161616">4. 自动清理手机临时图与计数</text>
+  <text x="807" y="248" font-size="11.5" font-weight="600" fill="#006c45" text-anchor="middle">支持主应用与 --user 多开分身</text>
+</svg>

@@ -1,16 +1,29 @@
-import { useEffect, useRef, useState } from "react";
-import { fmtLoopMode, fmtTime, IP_ACTION_LABELS, RUN_STATUS_LABELS } from "../api/client";
+import { Fragment, useEffect, useState } from "react";
+import { fmtCommentMode, fmtLoopMode, fmtTime, IP_ACTION_LABELS, RUN_STATUS_LABELS } from "../api/client";
 import type {
+  AvatarProviderId,
+  AvatarProviderMeta,
   CollectedPostRecord,
+  CollectFieldSpec,
+  CollectionTemplateRecord,
+  CommentLibraryRecord,
+  CommentMode,
   DeviceHistoryRecord,
   IpLogRecord,
   LoopMode,
+  NicknameStyleId,
+  NicknameStyleMeta,
+  PersonaRecord,
+  ProfileUpdateConfig,
   RunPerfSummary,
   SavedTaskRecord,
   StepMetrics,
   TaskEventRecord,
   TaskRunRecord,
 } from "../types";
+import { buildCollectedDetailPairs, buildDynamicCollectedTable, formatAppPackageName, formatCollectedAsText, formatCollectedFieldValue, parseCollectedPost } from "../utils/collected";
+import { BaseModal, useModalPresence } from "./BaseModal";
+import { CollectFieldsEditor } from "./CollectFieldsEditor";
 import { TraceRow } from "./TraceRow";
 
 export interface SavedTaskDraft {
@@ -24,6 +37,13 @@ export interface SavedTaskDraft {
   max_duration_sec: number | null;
   use_scrcpy?: boolean | null;
   use_ui_tree?: boolean | null;
+  persona_id?: number | null;
+  library_id?: number | null;
+  comment_mode?: CommentMode | null;
+  promo_intent?: string;
+  collect_template_id?: number | null;
+  collect_fields?: CollectFieldSpec[];
+  profile_update?: ProfileUpdateConfig | null;
 }
 
 export type ModalState =
@@ -45,6 +65,12 @@ export type ModalState =
 
 interface DetailModalProps {
   modal: ModalState;
+  personas: PersonaRecord[];
+  libraries: CommentLibraryRecord[];
+  collectTemplates: CollectionTemplateRecord[];
+  avatarProviders: AvatarProviderMeta[];
+  nicknameStyles: NicknameStyleMeta[];
+  fieldLabelMap?: Record<string, string>;
   onClose: () => void;
   onApplyTemplate: (tpl: SavedTaskRecord) => void;
   onCreateSavedTask: (input: SavedTaskDraft) => Promise<SavedTaskRecord | null>;
@@ -52,13 +78,38 @@ interface DetailModalProps {
   onFillWirelessFromDevice: (d: DeviceHistoryRecord) => void;
 }
 
-const MODAL_CLOSE_MS = 150;
+const DEFAULT_TEMPLATE_PROFILE_UPDATE: ProfileUpdateConfig = {
+  enabled: false,
+  update_avatar: true,
+  update_nickname: true,
+  avatar_mode: "pool",
+  avatar_provider: "dicebear_lorelei",
+  avatar_custom_url: "",
+  avatar_custom_json_path: "",
+  nickname_mode: "pool",
+  nickname_style: "mixed",
+  nickname_custom_url: "",
+  nickname_custom_json_path: "",
+  cleanup_avatar: true,
+};
+
+function normalizeTemplateProfileDraft(cfg?: ProfileUpdateConfig | null): ProfileUpdateConfig {
+  if (!cfg) return { ...DEFAULT_TEMPLATE_PROFILE_UPDATE };
+  return {
+    ...DEFAULT_TEMPLATE_PROFILE_UPDATE,
+    ...cfg,
+    enabled: Boolean(cfg.enabled && (cfg.update_avatar !== false || cfg.update_nickname !== false)),
+    update_avatar: cfg.update_avatar !== false,
+    update_nickname: cfg.update_nickname !== false,
+    cleanup_avatar: cfg.cleanup_avatar !== false,
+  };
+}
 
 function KvGrid({ pairs }: { pairs: Array<[string, string, boolean]> }) {
   return (
     <>
-      {pairs.map(([label, value, isMono]) => (
-        <div key={label} className="kv-grid">
+      {pairs.map(([label, value, isMono], idx) => (
+        <div key={`${label}-${idx}`} className="kv-grid">
           <div className="kv-label">{label}</div>
           <div className={isMono ? "kv-val mono" : "kv-val"}>{value || "—"}</div>
         </div>
@@ -69,12 +120,18 @@ function KvGrid({ pairs }: { pairs: Array<[string, string, boolean]> }) {
 
 function TemplateFormEditor({
   initialDraft,
+  collectTemplates,
+  avatarProviders,
+  nicknameStyles,
   submitLabel,
   savingLabel,
   onSubmit,
   onCancel,
 }: {
   initialDraft: SavedTaskDraft;
+  collectTemplates: CollectionTemplateRecord[];
+  avatarProviders: AvatarProviderMeta[];
+  nicknameStyles: NicknameStyleMeta[];
   submitLabel: string;
   savingLabel: string;
   onSubmit: (draft: SavedTaskDraft) => Promise<boolean>;
@@ -85,7 +142,6 @@ function TemplateFormEditor({
   const [loopMode, setLoopMode] = useState<LoopMode>(initialDraft.loop_mode || "once");
   const [targetRounds, setTargetRounds] = useState(String(initialDraft.target_rounds || 10));
   const [roundDelaySec, setRoundDelaySec] = useState(String(initialDraft.round_delay_sec ?? 2));
-  const [rotateIpEvery, setRotateIpEvery] = useState(String(initialDraft.rotate_ip_every ?? 0));
   const [maxSteps, setMaxSteps] = useState(
     initialDraft.max_steps !== null && initialDraft.max_steps !== undefined ? String(initialDraft.max_steps) : "",
   );
@@ -93,6 +149,22 @@ function TemplateFormEditor({
     initialDraft.max_duration_sec !== null && initialDraft.max_duration_sec !== undefined
       ? String(initialDraft.max_duration_sec)
       : "",
+  );
+  const [collectTemplateId, setCollectTemplateId] = useState<string>(
+    initialDraft.collect_template_id ? String(initialDraft.collect_template_id) : "",
+  );
+  const [collectFields, setCollectFields] = useState<CollectFieldSpec[]>(initialDraft.collect_fields ?? []);
+  const [customCollectOpen, setCustomCollectOpen] = useState<boolean>(
+    Boolean(initialDraft.collect_fields && initialDraft.collect_fields.length > 0),
+  );
+  const [advancedLimitsOpen, setAdvancedLimitsOpen] = useState<boolean>(
+    Boolean(
+      (initialDraft.max_steps !== null && initialDraft.max_steps !== undefined) ||
+        (initialDraft.max_duration_sec !== null && initialDraft.max_duration_sec !== undefined),
+    ),
+  );
+  const [profileUpdate, setProfileUpdate] = useState<ProfileUpdateConfig>(() =>
+    normalizeTemplateProfileDraft(initialDraft.profile_update),
   );
   const [errorMsg, setErrorMsg] = useState("");
   const [saving, setSaving] = useState(false);
@@ -103,7 +175,6 @@ function TemplateFormEditor({
     setLoopMode(initialDraft.loop_mode || "once");
     setTargetRounds(String(initialDraft.target_rounds || 10));
     setRoundDelaySec(String(initialDraft.round_delay_sec ?? 2));
-    setRotateIpEvery(String(initialDraft.rotate_ip_every ?? 0));
     setMaxSteps(
       initialDraft.max_steps !== null && initialDraft.max_steps !== undefined ? String(initialDraft.max_steps) : "",
     );
@@ -112,6 +183,16 @@ function TemplateFormEditor({
         ? String(initialDraft.max_duration_sec)
         : "",
     );
+    setCollectTemplateId(initialDraft.collect_template_id ? String(initialDraft.collect_template_id) : "");
+    setCollectFields(initialDraft.collect_fields ?? []);
+    setCustomCollectOpen(Boolean(initialDraft.collect_fields && initialDraft.collect_fields.length > 0));
+    setAdvancedLimitsOpen(
+      Boolean(
+        (initialDraft.max_steps !== null && initialDraft.max_steps !== undefined) ||
+          (initialDraft.max_duration_sec !== null && initialDraft.max_duration_sec !== undefined),
+      ),
+    );
+    setProfileUpdate(normalizeTemplateProfileDraft(initialDraft.profile_update));
     setErrorMsg("");
     setSaving(false);
   }, [initialDraft]);
@@ -126,22 +207,30 @@ function TemplateFormEditor({
     setErrorMsg("");
     const parsedRounds = Math.min(100000, Math.max(1, Math.round(Number(targetRounds) || 10)));
     const parsedDelay = Math.min(3600, Math.max(0, Number(roundDelaySec) || 0));
-    const parsedRotate = Math.min(10000, Math.max(0, Math.round(Number(rotateIpEvery) || 0)));
     const parsedMaxSteps =
       maxSteps.trim() === "" ? null : Math.min(1000, Math.max(1, Math.round(Number(maxSteps) || 150)));
     const parsedMaxDuration =
       maxDurationSec.trim() === "" ? null : Math.min(86400, Math.max(0, Math.round(Number(maxDurationSec) || 0)));
+    const parsedCollectTplId = collectTemplateId ? Number(collectTemplateId) : null;
     await onSubmit({
       name: name.trim() || trimmedTask.replace(/\s+/g, " ").slice(0, 24),
       task: trimmedTask,
       loop_mode: loopMode,
       target_rounds: loopMode === "count" ? parsedRounds : loopMode === "infinite" ? 0 : 1,
       round_delay_sec: parsedDelay,
-      rotate_ip_every: parsedRotate,
+      rotate_ip_every: initialDraft.rotate_ip_every ?? 0,
       max_steps: parsedMaxSteps,
       max_duration_sec: parsedMaxDuration,
       use_scrcpy: initialDraft.use_scrcpy ?? null,
       use_ui_tree: initialDraft.use_ui_tree ?? null,
+      persona_id: initialDraft.persona_id ?? null,
+      library_id: initialDraft.library_id ?? null,
+      comment_mode: initialDraft.comment_mode ?? null,
+      promo_intent: initialDraft.promo_intent ?? "",
+      collect_template_id: parsedCollectTplId,
+      collect_fields: customCollectOpen ? collectFields : [],
+      profile_update:
+        profileUpdate.enabled && (profileUpdate.update_avatar || profileUpdate.update_nickname) ? profileUpdate : null,
     });
     setSaving(false);
   };
@@ -194,65 +283,77 @@ function TemplateFormEditor({
             </label>
           </div>
 
-          <div className="field-grid-2">
-            <label className="field">
-              <span className="field-label">轮间延迟（秒）</span>
-              <span className="field-control">
-                <input
-                  type="number"
-                  className="input tabular"
-                  min={0}
-                  max={3600}
-                  step="0.5"
-                  value={roundDelaySec}
-                  onChange={(e) => setRoundDelaySec(e.target.value)}
-                />
-              </span>
-            </label>
-            <label className="field">
-              <span className="field-label">自动换 IP（每 N 轮，0 关闭）</span>
-              <span className="field-control">
-                <input
-                  type="number"
-                  className="input tabular"
-                  min={0}
-                  max={10000}
-                  value={rotateIpEvery}
-                  onChange={(e) => setRotateIpEvery(e.target.value)}
-                />
-              </span>
-            </label>
-          </div>
+          <label className="field">
+            <span className="field-label">轮间延迟（秒）</span>
+            <span className="field-control">
+              <input
+                type="number"
+                className="input tabular"
+                min={0}
+                max={3600}
+                step="0.5"
+                value={roundDelaySec}
+                onChange={(e) => setRoundDelaySec(e.target.value)}
+              />
+            </span>
+          </label>
 
-          <div className="field-grid-2">
-            <label className="field">
-              <span className="field-label">单轮步数上限（留空跟随全局）</span>
-              <span className="field-control">
-                <input
-                  type="number"
-                  className="input tabular"
-                  min={1}
-                  max={1000}
-                  placeholder="跟随全局"
-                  value={maxSteps}
-                  onChange={(e) => setMaxSteps(e.target.value)}
-                />
+          <div className="advanced-details" data-open={advancedLimitsOpen ? "true" : "false"}>
+            <button
+              type="button"
+              className="advanced-details-head"
+              aria-expanded={advancedLimitsOpen}
+              onClick={() => setAdvancedLimitsOpen((v) => !v)}
+            >
+              <span>高级限制（可选，默认跟随全局设置）</span>
+              <span className="acc-chevron" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M4 6.5L8 10.5L12 6.5"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="square"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </svg>
               </span>
-            </label>
-            <label className="field">
-              <span className="field-label">耗时上限秒数（0=不限时，留空跟随全局）</span>
-              <span className="field-control">
-                <input
-                  type="number"
-                  className="input tabular"
-                  min={0}
-                  max={86400}
-                  placeholder="跟随全局"
-                  value={maxDurationSec}
-                  onChange={(e) => setMaxDurationSec(e.target.value)}
-                />
-              </span>
-            </label>
+            </button>
+            <div className="advanced-details-panel" aria-hidden={!advancedLimitsOpen}>
+              <div className="advanced-details-inner">
+                <div className="advanced-details-body">
+                  <div className="field-grid-2">
+                    <label className="field">
+                      <span className="field-label">单轮步数上限（留空跟随全局）</span>
+                      <span className="field-control">
+                        <input
+                          type="number"
+                          className="input tabular"
+                          min={1}
+                          max={1000}
+                          placeholder="跟随全局"
+                          value={maxSteps}
+                          onChange={(e) => setMaxSteps(e.target.value)}
+                        />
+                      </span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">耗时上限秒数（0=不限时，留空跟随全局）</span>
+                      <span className="field-control">
+                        <input
+                          type="number"
+                          className="input tabular"
+                          min={0}
+                          max={86400}
+                          placeholder="跟随全局"
+                          value={maxDurationSec}
+                          onChange={(e) => setMaxDurationSec(e.target.value)}
+                        />
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <label className="field">
@@ -275,6 +376,235 @@ function TemplateFormEditor({
               </span>
             )}
           </label>
+
+          <div className="field">
+            <span className="field-label">采集限制（可选，限制任务采集的属性名）</span>
+            <span className="field-control field-control-select">
+              <select
+                className="select"
+                disabled={saving}
+                value={customCollectOpen ? "custom" : collectTemplateId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === "custom") {
+                    setCustomCollectOpen(true);
+                    if (collectFields.length === 0 && collectTemplateId) {
+                      const found = collectTemplates.find((t) => String(t.id) === collectTemplateId);
+                      if (found) setCollectFields(found.fields.map((f) => ({ ...f })));
+                    }
+                    return;
+                  }
+                  setCustomCollectOpen(false);
+                  setCollectTemplateId(val);
+                  setCollectFields([]);
+                }}
+              >
+                <option value="">不限制（由模型自由定义）</option>
+                {collectTemplates.map((tpl) => (
+                  <option key={tpl.id} value={String(tpl.id)}>
+                    {`${tpl.name}（${tpl.fields.map((f) => f.label).join(" / ")}）`}
+                  </option>
+                ))}
+                <option value="custom">自定义字段配置…</option>
+              </select>
+            </span>
+            {!customCollectOpen &&
+              collectTemplateId &&
+              (() => {
+                const selectedTpl = collectTemplates.find((t) => String(t.id) === collectTemplateId);
+                if (!selectedTpl?.fields.length) return null;
+                return (
+                  <>
+                    <div className="collect-fields-chips" style={{ marginTop: 6 }}>
+                      {selectedTpl.fields.map((f) => (
+                        <span key={f.key} className="collect-field-chip">
+                          <span>{f.label}</span>
+                          {f.label !== f.key && <span className="collect-field-chip-key mono">{f.key}</span>}
+                        </span>
+                      ))}
+                    </div>
+                    <span className="field-hint">
+                      绑定后，AI 执行采集时会自动按上述字段输出，无需在任务内容里重复罗列字段名。
+                    </span>
+                  </>
+                );
+              })()}
+          </div>
+
+          {customCollectOpen && (
+            <div className="field">
+              <span className="field-label">自定义采集字段（英文 key + 中文显示名）</span>
+              <CollectFieldsEditor
+                id="templateCollectFieldsInput"
+                disabled={saving}
+                fields={collectFields}
+                onChange={setCollectFields}
+              />
+            </div>
+          )}
+
+          <div className="field">
+            <span className="field-label">头像与昵称注入（绑定资料素材库）</span>
+            <span className="field-control field-control-select">
+              <select
+                className="select"
+                disabled={saving}
+                value={profileUpdate.enabled ? "on" : "off"}
+                onChange={(e) => {
+                  const enabled = e.target.value === "on";
+                  setProfileUpdate((prev) => ({
+                    ...prev,
+                    enabled,
+                    update_avatar: enabled ? prev.update_avatar || !prev.update_nickname : prev.update_avatar,
+                  }));
+                }}
+              >
+                <option value="off">不启用（普通任务）</option>
+                <option value="on">启用（自动推头像 / 注昵称，默认关联资料素材库）</option>
+              </select>
+            </span>
+          </div>
+
+          {profileUpdate.enabled && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+              <div className="profile-drawer-toggles">
+                <label className="check-light">
+                  <input
+                    type="checkbox"
+                    disabled={saving}
+                    checked={profileUpdate.update_avatar}
+                    onChange={(e) => {
+                      const nextAvatar = e.target.checked;
+                      setProfileUpdate((prev) => ({
+                        ...prev,
+                        enabled: nextAvatar || prev.update_nickname,
+                        update_avatar: nextAvatar,
+                      }));
+                    }}
+                  />
+                  <span>推送头像到相册首位</span>
+                </label>
+                <label className="check-light">
+                  <input
+                    type="checkbox"
+                    disabled={saving}
+                    checked={profileUpdate.update_nickname}
+                    onChange={(e) => {
+                      const nextNick = e.target.checked;
+                      setProfileUpdate((prev) => ({
+                        ...prev,
+                        enabled: prev.update_avatar || nextNick,
+                        update_nickname: nextNick,
+                      }));
+                    }}
+                  />
+                  <span>注入目标昵称</span>
+                </label>
+                <label className="check-light">
+                  <input
+                    type="checkbox"
+                    disabled={saving || !profileUpdate.update_avatar}
+                    checked={profileUpdate.cleanup_avatar !== false}
+                    onChange={(e) =>
+                      setProfileUpdate((prev) => ({ ...prev, cleanup_avatar: e.target.checked }))
+                    }
+                  />
+                  <span>完成后清理手机临时图</span>
+                </label>
+              </div>
+
+              <div className="field-grid-2">
+                <label className="field">
+                  <span className="field-label">头像来源</span>
+                  <span className="field-control field-control-select">
+                    <select
+                      className="select"
+                      disabled={saving || !profileUpdate.update_avatar}
+                      value={profileUpdate.avatar_mode}
+                      onChange={(e) =>
+                        setProfileUpdate((prev) => ({
+                          ...prev,
+                          avatar_mode: e.target.value as "pool" | "api",
+                        }))
+                      }
+                    >
+                      <option value="pool">优先从本地头像池选（不足时自动拉取）</option>
+                      <option value="api">每次从默认头像 API 实时拉取</option>
+                    </select>
+                  </span>
+                </label>
+
+                <label className="field">
+                  <span className="field-label">默认头像源</span>
+                  <span className="field-control field-control-select">
+                    <select
+                      className="select"
+                      disabled={saving || !profileUpdate.update_avatar}
+                      value={profileUpdate.avatar_provider}
+                      onChange={(e) =>
+                        setProfileUpdate((prev) => ({
+                          ...prev,
+                          avatar_provider: e.target.value as AvatarProviderId,
+                        }))
+                      }
+                    >
+                      {avatarProviders.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </span>
+                </label>
+              </div>
+
+              <div className="field-grid-2">
+                <label className="field">
+                  <span className="field-label">昵称来源</span>
+                  <span className="field-control field-control-select">
+                    <select
+                      className="select"
+                      disabled={saving || !profileUpdate.update_nickname}
+                      value={profileUpdate.nickname_mode}
+                      onChange={(e) =>
+                        setProfileUpdate((prev) => ({
+                          ...prev,
+                          nickname_mode: e.target.value as "pool" | "generate" | "custom_api",
+                        }))
+                      }
+                    >
+                      <option value="pool">优先从昵称池挑选（不足时自动生成）</option>
+                      <option value="generate">每次按风格实时生成新昵称</option>
+                      <option value="custom_api">从自定义名称 API 获取</option>
+                    </select>
+                  </span>
+                </label>
+
+                <label className="field">
+                  <span className="field-label">起名风格</span>
+                  <span className="field-control field-control-select">
+                    <select
+                      className="select"
+                      disabled={saving || !profileUpdate.update_nickname}
+                      value={profileUpdate.nickname_style}
+                      onChange={(e) =>
+                        setProfileUpdate((prev) => ({
+                          ...prev,
+                          nickname_style: e.target.value as NicknameStyleId,
+                        }))
+                      }
+                    >
+                      {nicknameStyles.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </span>
+                </label>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -299,12 +629,22 @@ function TemplateFormEditor({
 
 function TemplateModalContent({
   template,
+  personas,
+  libraries,
+  collectTemplates,
+  avatarProviders,
+  nicknameStyles,
   initialEditing,
   onClose,
   onApplyTemplate,
   onUpdateSavedTask,
 }: {
   template: SavedTaskRecord;
+  personas: PersonaRecord[];
+  libraries: CommentLibraryRecord[];
+  collectTemplates: CollectionTemplateRecord[];
+  avatarProviders: AvatarProviderMeta[];
+  nicknameStyles: NicknameStyleMeta[];
   initialEditing: boolean;
   onClose: () => void;
   onApplyTemplate: (tpl: SavedTaskRecord) => void;
@@ -324,26 +664,55 @@ function TemplateModalContent({
         : template.max_duration_sec === 0
           ? "不限时"
           : `${template.max_duration_sec} 秒`;
+    const personaName = template.persona_id
+      ? (personas.find((p) => p.id === template.persona_id)?.name ?? `#${template.persona_id}`)
+      : "未启用";
+    const libraryName = template.library_id
+      ? (libraries.find((l) => l.id === template.library_id)?.name ?? `#${template.library_id}`)
+      : "不指定";
+    const boundCollectTpl = template.collect_template_id
+      ? collectTemplates.find((ct) => ct.id === template.collect_template_id)
+      : undefined;
+    const effectiveCollectFields =
+      template.collect_fields && template.collect_fields.length > 0
+        ? template.collect_fields
+        : (boundCollectTpl?.fields ?? []);
+    const collectFieldLabel = effectiveCollectFields.length
+      ? effectiveCollectFields.map((f) => (f.label !== f.key ? `${f.label} (${f.key})` : f.key)).join(" · ")
+      : "不限制（由模型自由定义）";
+    const pairs: Array<[string, string, boolean]> = [
+      ["模板名称", template.name, false],
+      ["循环模式", fmtLoopMode(template.loop_mode, template.target_rounds), false],
+      ["轮间延迟", `${template.round_delay_sec} 秒`, false],
+      [
+        "换 IP 策略",
+        template.rotate_ip_every > 0 ? `每 ${template.rotate_ip_every} 轮` : "不自动换 IP",
+        false,
+      ],
+      ["单轮步数上限", maxStepsLabel, false],
+      ["全局耗时上限", maxDurationLabel, false],
+      ["人物风格", personaName, false],
+      ["评论策略", template.comment_mode ? fmtCommentMode(template.comment_mode) : "未启用", false],
+      ["评论内容库", libraryName, false],
+      ...(template.promo_intent ? ([["核心宣传目标", template.promo_intent, false]] as Array<[string, string, boolean]>) : []),
+      ["采集限制", boundCollectTpl ? boundCollectTpl.name : "未绑定（按自定义或自由采集）", false],
+      ["限制采集字段", collectFieldLabel, false],
+      [
+        "头像/昵称注入",
+        template.profile_update?.enabled &&
+        (template.profile_update.update_avatar || template.profile_update.update_nickname)
+          ? `已启用（${template.profile_update.update_avatar ? `头像: ${template.profile_update.avatar_mode === "api" ? template.profile_update.avatar_provider : "素材池"}` : "不改头像"} / ${template.profile_update.update_nickname ? `昵称: ${template.profile_update.nickname_style}` : "不改昵称"}）`
+          : "未启用",
+        false,
+      ],
+      ["创建时间", fmtTime(template.created_at), true],
+      ["更新时间", fmtTime(template.updated_at), true],
+      ["任务内容", template.task, false],
+    ];
     return (
       <>
         <div className="bx-modal-body">
-          <KvGrid
-            pairs={[
-              ["模板名称", template.name, false],
-              ["循环模式", fmtLoopMode(template.loop_mode, template.target_rounds), false],
-              ["轮间延迟", `${template.round_delay_sec} 秒`, false],
-              [
-                "换 IP 策略",
-                template.rotate_ip_every > 0 ? `每 ${template.rotate_ip_every} 轮` : "不自动换 IP",
-                false,
-              ],
-              ["单轮步数上限", maxStepsLabel, false],
-              ["全局耗时上限", maxDurationLabel, false],
-              ["创建时间", fmtTime(template.created_at), true],
-              ["更新时间", fmtTime(template.updated_at), true],
-              ["任务内容", template.task, false],
-            ]}
-          />
+          <KvGrid pairs={pairs} />
         </div>
         <div className="bx-modal-footer">
           <button type="button" className="bx-modal-footer-btn is-secondary" onClick={() => setIsEditing(true)}>
@@ -366,6 +735,9 @@ function TemplateModalContent({
 
   return (
     <TemplateFormEditor
+      collectTemplates={collectTemplates}
+      avatarProviders={avatarProviders}
+      nicknameStyles={nicknameStyles}
       initialDraft={{
         name: template.name,
         task: template.task,
@@ -379,6 +751,13 @@ function TemplateModalContent({
           template.use_scrcpy === null || template.use_scrcpy === undefined ? null : Boolean(template.use_scrcpy),
         use_ui_tree:
           template.use_ui_tree === null || template.use_ui_tree === undefined ? null : Boolean(template.use_ui_tree),
+        persona_id: template.persona_id ?? null,
+        library_id: template.library_id ?? null,
+        comment_mode: template.comment_mode ?? null,
+        promo_intent: template.promo_intent ?? "",
+        collect_template_id: template.collect_template_id ?? null,
+        collect_fields: template.collect_fields ?? [],
+        profile_update: template.profile_update ?? null,
       }}
       submitLabel="保存修改"
       savingLabel="保存中…"
@@ -403,138 +782,25 @@ function TemplateModalContent({
 
 export function DetailModal({
   modal,
+  personas,
+  libraries,
+  collectTemplates,
+  avatarProviders,
+  nicknameStyles,
+  fieldLabelMap,
   onClose,
   onApplyTemplate,
   onCreateSavedTask,
   onUpdateSavedTask,
   onFillWirelessFromDevice,
 }: DetailModalProps) {
-  const [renderedModal, setRenderedModal] = useState<ModalState>(modal);
-  const [phase, setPhase] = useState<"closed" | "open" | "closing">(modal ? "open" : "closed");
-  const modalRef = useRef<HTMLDivElement | null>(null);
-  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pointerDownOnBackdropRef = useRef(false);
-
-  const focusInitialTarget = (targetModal: ModalState) => {
-    const isForm =
-      targetModal?.kind === "create-template" || (targetModal?.kind === "template" && Boolean(targetModal.editing));
-    if (isForm) {
-      const firstInput = modalRef.current?.querySelector<HTMLElement>(
-        "input:not([disabled]), textarea:not([disabled]), select:not([disabled])",
-      );
-      if (firstInput) {
-        firstInput.focus();
-        return;
-      }
-    }
-    closeBtnRef.current?.focus();
-  };
+  const { rendered: renderedModal, phase } = useModalPresence(modal);
+  const [expandedCollectedId, setExpandedCollectedId] = useState<number | null>(null);
+  const [copiedCollected, setCopiedCollected] = useState(false);
 
   useEffect(() => {
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-
-    if (modal) {
-      const wasClosed = !renderedModal;
-      if (wasClosed && typeof document !== "undefined") {
-        openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      }
-      setRenderedModal(modal);
-      if (!wasClosed && phase === "open") {
-        return;
-      }
-      const reduced =
-        typeof window !== "undefined" &&
-        window.matchMedia &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (reduced) {
-        setPhase("open");
-        requestAnimationFrame(() => focusInitialTarget(modal));
-        return;
-      }
-      setPhase("closed");
-      let raf2 = 0;
-      const raf1 = requestAnimationFrame(() => {
-        raf2 = requestAnimationFrame(() => {
-          setPhase("open");
-          focusInitialTarget(modal);
-        });
-      });
-      return () => {
-        cancelAnimationFrame(raf1);
-        if (raf2) cancelAnimationFrame(raf2);
-      };
-    }
-
-    if (!renderedModal) {
-      setPhase("closed");
-      return;
-    }
-
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) {
-      setRenderedModal(null);
-      setPhase("closed");
-      openerRef.current?.focus();
-      openerRef.current = null;
-      return;
-    }
-
-    setPhase("closing");
-    closeTimerRef.current = setTimeout(() => {
-      closeTimerRef.current = null;
-      setRenderedModal(null);
-      setPhase("closed");
-      openerRef.current?.focus();
-      openerRef.current = null;
-    }, MODAL_CLOSE_MS);
-
-    return () => {
-      if (closeTimerRef.current) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-    };
-  }, [modal, renderedModal]);
-
-  useEffect(() => {
-    if (!modal) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-        return;
-      }
-      if (e.key === "Tab" && modalRef.current) {
-        const focusables = Array.from(
-          modalRef.current.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ),
-        ).filter((el) => el.offsetParent !== null);
-        if (!focusables.length) return;
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        const active = document.activeElement as HTMLElement | null;
-        if (e.shiftKey) {
-          if (!active || active === first || !modalRef.current.contains(active)) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (!active || active === last || !modalRef.current.contains(active)) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [modal, onClose]);
+    setExpandedCollectedId(null);
+  }, [modal]);
 
   if (!renderedModal) return null;
 
@@ -553,60 +819,38 @@ export function DetailModal({
     title = "出口 IP 记录详情";
     subtitle = `${renderedModal.log.serial} · ${renderedModal.log.ip || "—"}`;
   } else if (renderedModal.kind === "collected") {
-    title = renderedModal.post.title ? `《${renderedModal.post.title}》` : `采集内容 #${renderedModal.post.id}`;
-    subtitle = `${renderedModal.post.author || "未知来源"} · ${fmtTime(renderedModal.post.created_at)}`;
+    const parsed = parseCollectedPost(renderedModal.post, fieldLabelMap);
+    title = parsed.displayTitle;
+    subtitle = parsed.displaySubtitle;
   } else {
     title = `任务 #${renderedModal.run.id} 轨迹回看`;
     subtitle = `${renderedModal.run.serial} · ${fmtTime(renderedModal.run.started_at)}`;
   }
 
-  const stateClass = phase === "open" ? " is-open" : phase === "closing" ? " is-closing" : "";
+  const isForm =
+    renderedModal.kind === "create-template" ||
+    (renderedModal.kind === "template" && Boolean(renderedModal.editing));
 
   return (
-    <div
-      className={`bx-modal-backdrop${stateClass}`}
-      id="detailModalBackdrop"
-      onPointerDown={(e) => {
-        pointerDownOnBackdropRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        const startedOnBackdrop = pointerDownOnBackdropRef.current;
-        pointerDownOnBackdropRef.current = false;
-        if (startedOnBackdrop && e.target === e.currentTarget && phase === "open") onClose();
-      }}
+    <BaseModal
+      open={Boolean(modal)}
+      phase={phase}
+      onClose={onClose}
+      title={title}
+      subtitle={subtitle}
+      subtitleClassName="mono"
+      backdropId="detailModalBackdrop"
+      titleId="detailModalTitle"
+      subtitleId="detailModalSub"
+      autoFocusInput={isForm}
+      customLayout
     >
-      <div
-        ref={modalRef}
-        className={`bx-modal${stateClass}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="detailModalTitle"
-      >
-        <div className="bx-modal-head">
-          <div className="bx-modal-head-text">
-            <h2 className="bx-modal-title" id="detailModalTitle">
-              {title}
-            </h2>
-            <div className="bx-modal-sub mono" id="detailModalSub">
-              {subtitle}
-            </div>
-          </div>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            className="bx-modal-close"
-            onClick={onClose}
-            aria-label="关闭弹窗"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
 
         {renderedModal.kind === "create-template" && (
           <TemplateFormEditor
+            collectTemplates={collectTemplates}
+            avatarProviders={avatarProviders}
+            nicknameStyles={nicknameStyles}
             initialDraft={renderedModal.draft}
             submitLabel="保存为模板"
             savingLabel="保存中…"
@@ -621,6 +865,11 @@ export function DetailModal({
         {renderedModal.kind === "template" && (
           <TemplateModalContent
             template={renderedModal.template}
+            personas={personas}
+            libraries={libraries}
+            collectTemplates={collectTemplates}
+            avatarProviders={avatarProviders}
+            nicknameStyles={nicknameStyles}
             initialEditing={Boolean(renderedModal.editing)}
             onClose={onClose}
             onApplyTemplate={onApplyTemplate}
@@ -676,82 +925,65 @@ export function DetailModal({
           </div>
         )}
 
-        {renderedModal.kind === "collected" && (
-          <div className="bx-modal-body" id="detailModalBody">
-            {(() => {
-              const p = renderedModal.post;
-              let tags = "—";
-              let comments = "—";
-              try {
-                const arr = JSON.parse(p.tags_json || "[]") as unknown[];
-                if (Array.isArray(arr) && arr.length) tags = arr.map(String).join("  ");
-              } catch {
-                tags = p.tags_json || "—";
+        {renderedModal.kind === "collected" &&
+          (() => {
+            const post = renderedModal.post;
+            const parsed = parseCollectedPost(post, fieldLabelMap);
+            const appLabel = formatAppPackageName(parsed.appPackage);
+            const rawPairs = buildCollectedDetailPairs(post, fieldLabelMap);
+            const formattedPairs: Array<[string, string, boolean]> = rawPairs.map(([label, value, isMono]) => {
+              if (label === "来源设备 / 应用" && parsed.appPackage) {
+                const appText =
+                  appLabel && appLabel !== parsed.appPackage
+                    ? `${appLabel} (${parsed.appPackage})`
+                    : parsed.appPackage;
+                return [label, `${post.serial} · ${appText}`, isMono];
               }
-              try {
-                const arr = JSON.parse(p.comments_json || "[]") as unknown[];
-                if (Array.isArray(arr) && arr.length) comments = arr.map((c, i) => `${i + 1}. ${String(c)}`).join("\n");
-              } catch {
-                comments = p.comments_json || "—";
-              }
-              const interact = [
-                p.likes ? `点赞 ${p.likes}` : "",
-                p.collects ? `收藏 ${p.collects}` : "",
-                p.comments_count ? `评论 ${p.comments_count}` : "",
-              ]
-                .filter(Boolean)
-                .join(" · ");
-              const extraPairs: Array<[string, string, boolean]> = [];
-              try {
-                const raw = JSON.parse(p.raw_json || "{}") as Record<string, unknown>;
-                const stdKeys = new Set([
-                  "title",
-                  "author",
-                  "content",
-                  "tags",
-                  "likes",
-                  "collects",
-                  "comments_count",
-                  "publish_info",
-                  "keyword",
-                  "note_type",
-                  "comments",
-                  "app_package",
-                ]);
-                for (const [k, v] of Object.entries(raw)) {
-                  if (stdKeys.has(k)) continue;
-                  const valStr = Array.isArray(v) ? v.map(String).join("  ") : String(v ?? "");
-                  if (valStr.trim()) extraPairs.push([k, valStr, false]);
-                }
-              } catch {
-                // ignore malformed raw_json
-              }
-              return (
-                <KvGrid
-                  pairs={[
-                    ["标题 / 名称", p.title || "—", false],
-                    ["作者 / 发布者", p.author || "—", false],
-                    ["关键词 / 类型", `${p.keyword || "—"}${p.note_type ? ` · ${p.note_type}` : ""}`, false],
-                    ["互动数据", interact || "—", false],
-                    ["补充信息", p.publish_info || "—", false],
-                    ["标签", tags, false],
-                    ["正文 / 详情", p.content || "—", false],
-                    ["精选评论", comments, false],
-                    ...extraPairs,
-                    ["来源设备 / 应用", `${p.serial}${p.app_package ? ` · ${p.app_package}` : ""}`, true],
-                    ["采集时间", fmtTime(p.created_at), true],
-                  ]}
-                />
-              );
-            })()}
-          </div>
-        )}
+              return [label, isMono ? value : formatCollectedFieldValue(value), isMono];
+            });
+
+            return (
+              <>
+                <div className="bx-modal-body" id="detailModalBody">
+                  <KvGrid pairs={formattedPairs} />
+                </div>
+                <div className="bx-modal-footer">
+                  <button
+                    type="button"
+                    className="bx-modal-footer-btn is-secondary"
+                    onClick={() => {
+                      const text = formatCollectedAsText(post, fieldLabelMap);
+                      void navigator.clipboard?.writeText(text).catch(() => {});
+                      setCopiedCollected(true);
+                      setTimeout(() => setCopiedCollected(false), 1500);
+                    }}
+                  >
+                    {copiedCollected ? "✓ 已复制格式化文本" : "复制格式化内容"}
+                  </button>
+                  <button type="button" className="bx-modal-footer-btn is-primary" onClick={onClose}>
+                    关闭
+                  </button>
+                </div>
+              </>
+            );
+          })()}
 
         {renderedModal.kind === "run" && (
           <div className="bx-modal-body" id="detailModalBody">
             <div className="modal-meta-strip">
               <span>{`任务目标：${renderedModal.run.task}`}</span>
               <span>{`模型：${renderedModal.run.model || "—"}`}</span>
+              {(renderedModal.run.persona_name || renderedModal.run.comment_mode || renderedModal.run.promo_intent) && (
+                <span>
+                  {[
+                    renderedModal.run.persona_name ? `人设：${renderedModal.run.persona_name}` : "",
+                    renderedModal.run.comment_mode ? `策略：${fmtCommentMode(renderedModal.run.comment_mode)}` : "",
+                    renderedModal.run.promo_intent ? `目标：${renderedModal.run.promo_intent}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              )}
               <span>
                 {`轮数：${
                   renderedModal.run.loop_mode === "once"
@@ -763,6 +995,14 @@ export function DetailModal({
               </span>
               <span>{`状态：${RUN_STATUS_LABELS[renderedModal.run.status] || renderedModal.run.status}`}</span>
               <span>{`累计步数：${renderedModal.run.total_steps}`}</span>
+              {renderedModal.run.collect_template_name && (
+                <span>{`采集限制：${renderedModal.run.collect_template_name}`}</span>
+              )}
+              {renderedModal.run.collect_fields && renderedModal.run.collect_fields.length > 0 && (
+                <span>
+                  {`字段限制：${renderedModal.run.collect_fields.map((f) => (f.label !== f.key ? `${f.label}(${f.key})` : f.key)).join("、")}`}
+                </span>
+              )}
               {renderedModal.collectedPosts && renderedModal.collectedPosts.length > 0 && (
                 <span>
                   {`已采集内容：${renderedModal.collectedPosts.length} 条 `}
@@ -790,30 +1030,75 @@ export function DetailModal({
                 <span>{`提示：仅展示前 ${renderedModal.events.length} 条事件明细（总计 ${renderedModal.eventsTotal ?? renderedModal.events.length} 条）`}</span>
               )}
             </div>
-            {renderedModal.collectedPosts && renderedModal.collectedPosts.length > 0 && (
-              <div className="table-scroll" style={{ marginBottom: 14 }}>
-                <table className="bx-table bx-table-compact" aria-label="本次采集帖子列表">
-                  <thead>
-                    <tr>
-                      <th scope="col">关键词</th>
-                      <th scope="col">标题</th>
-                      <th scope="col">作者</th>
-                      <th scope="col">正文内容</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {renderedModal.collectedPosts.map((p) => (
-                      <tr key={p.id}>
-                        <td style={{ whiteSpace: "nowrap" }}>{p.keyword || p.note_type || "—"}</td>
-                        <td>{p.title || "—"}</td>
-                        <td style={{ whiteSpace: "nowrap" }}>{p.author || "—"}</td>
-                        <td>{p.content || "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            {renderedModal.collectedPosts &&
+              renderedModal.collectedPosts.length > 0 &&
+              (() => {
+                const { columns, rows } = buildDynamicCollectedTable(
+                  renderedModal.collectedPosts,
+                  renderedModal.run.collect_fields,
+                  fieldLabelMap,
+                );
+                return (
+                  <div className="table-scroll" style={{ marginBottom: 14 }}>
+                    <table className="bx-table bx-table-compact" aria-label="本次采集内容列表">
+                      <thead>
+                        <tr>
+                          {columns.map((col) => (
+                            <th key={col.key} scope="col">
+                              {col.label}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map(({ post: p, cells, detailPairs }) => {
+                          const isExpanded = expandedCollectedId === p.id;
+                          return (
+                            <Fragment key={p.id}>
+                              <tr
+                                className="is-clickable-row"
+                                onClick={() => {
+                                  if (window.getSelection()?.toString()) return;
+                                  setExpandedCollectedId((prev) => (prev === p.id ? null : p.id));
+                                }}
+                              >
+                                {columns.map((col) => {
+                                  const val = cells[col.key] || "";
+                                  if (!val) {
+                                    return (
+                                      <td key={col.key} style={{ whiteSpace: "nowrap" }}>
+                                        —
+                                      </td>
+                                    );
+                                  }
+                                  return col.wide ? (
+                                    <td key={col.key}>
+                                      <div className="cell-ellipsis" title={val}>
+                                        {val}
+                                      </div>
+                                    </td>
+                                  ) : (
+                                    <td key={col.key} style={{ whiteSpace: "nowrap" }}>
+                                      {val}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                              {isExpanded && (
+                                <tr>
+                                  <td colSpan={columns.length} style={{ padding: 0 }}>
+                                    <KvGrid pairs={detailPairs} />
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
             <div className="table-scroll">
               <table className="bx-table bx-table-compact">
                 <thead>
@@ -868,7 +1153,6 @@ export function DetailModal({
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </BaseModal>
   );
 }

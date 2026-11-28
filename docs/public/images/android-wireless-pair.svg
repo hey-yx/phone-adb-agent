@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
+  <rect width="960" height="340" rx="8" fill="#ffffff" stroke="#dddddd" stroke-width="1.5"/>
+  <text x="32" y="38" font-size="18" font-weight="700" fill="#161616">Android 11+ 无线调试与 6 位配对码连接图解</text>
+  <text x="32" y="60" font-size="13" fill="#525866">前提：手机和电脑处于同一个 Wi-Fi 局域网；同一台手机只需配对一次，后续可直接连接</text>
+
+  <!-- Card 1 -->
+  <rect x="32" y="84" width="278" height="224" rx="6" fill="#fafbfd" stroke="#dddddd" stroke-width="1.5"/>
+  <circle cx="62" cy="116" r="13" fill="#0052d9"/>
+  <text x="62" y="121" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+  <text x="84" y="121" font-size="14.5" font-weight="700" fill="#161616">手机开启「无线调试」</text>
+  <rect x="50" y="140" width="242" height="148" rx="4" fill="#ffffff" stroke="#e8e8e8"/>
+  <text x="64" y="164" font-size="12" fill="#525866">开发者选项 → 无线调试（点文字进入）</text>
+  <text x="64" y="190" font-size="12" fill="#161616">IP 地址和端口（连接端口）：</text>
+  <rect x="64" y="200" width="214" height="28" rx="4" fill="#f4f4f4" stroke="#dddddd"/>
+  <text x="74" y="219" font-size="12.5" font-weight="700" fill="#161616" font-family="monospace">192.168.1.2:44757</text>
+  <rect x="64" y="240" width="214" height="34" rx="4" fill="#f2f3ff" stroke="#0052d9" stroke-width="1.5"/>
+  <text x="171" y="261" font-size="12" font-weight="700" fill="#0052d9" text-anchor="middle">点击「使用配对码配对设备」</text>
+
+  <!-- Arrow 1->2 -->
+  <line x1="314" y1="196" x2="338" y2="196" stroke="#0052d9" stroke-width="2.5"/>
+  <polygon points="338,190 348,196 338,202" fill="#0052d9"/>
+
+  <!-- Card 2 -->
+  <rect x="352" y="84" width="278" height="224" rx="6" fill="#fafbfd" stroke="#dddddd" stroke-width="1.5"/>
+  <circle cx="382" cy="116" r="13" fill="#0052d9"/>
+  <text x="382" y="121" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+  <text x="404" y="121" font-size="14.5" font-weight="700" fill="#161616">完成一次 6 位码配对</text>
+  <rect x="370" y="140" width="242" height="148" rx="4" fill="#ffffff" stroke="#e8e8e8"/>
+  <text x="384" y="164" font-size="12" fill="#525866">手机弹窗会显示一组临时配对信息：</text>
+  <text x="384" y="190" font-size="12" fill="#161616">WLAN 配对码：<tspan font-weight="700" fill="#0052d9" font-family="monospace">482913</tspan></text>
+  <text x="384" y="212" font-size="12" fill="#161616">配对 IP:端口：<tspan font-weight="700" font-family="monospace">192.168.1.2:37123</tspan></text>
+  <text x="384" y="242" font-size="12" fill="#525866">在网页「设备管理」点「扫描局域网设备」</text>
+  <text x="384" y="262" font-size="12" fill="#525866">点「填入配对」并输入 6 位码 → 执行配对</text>
+
+  <!-- Arrow 2->3 -->
+  <line x1="634" y1="196" x2="658" y2="196" stroke="#0052d9" stroke-width="2.5"/>
+  <polygon points="658,190 668,196 658,202" fill="#0052d9"/>
+
+  <!-- Card 3 -->
+  <rect x="672" y="84" width="256" height="224" rx="6" fill="#e3f9e9" stroke="#2a6645" stroke-width="1.5"/>
+  <circle cx="702" cy="116" r="13" fill="#006c45"/>
+  <text x="702" y="121" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+  <text x="724" y="121" font-size="14.5" font-weight="700" fill="#161616">连接调试端口即可使用</text>
+  <rect x="690" y="140" width="220" height="148" rx="4" fill="#ffffff" stroke="#92dab2"/>
+  <text x="704" y="166" font-size="12" fill="#525866">配对成功后，在「局域网自动发现」</text>
+  <text x="704" y="186" font-size="12" fill="#525866">找到无线调试端口（或手动填入第 1 步</text>
+  <text x="704" y="206" font-size="12" fill="#525866">的连接端口），点击「立即连接」。</text>
+  <rect x="704" y="226" width="192" height="44" rx="4" fill="#e3f9e9"/>
+  <text x="800" y="245" font-size="12" font-weight="700" fill="#006c45" text-anchor="middle">✓ 设备状态变为 device</text>
+  <text x="800" y="263" font-size="11.5" fill="#006c45" text-anchor="middle">拔掉数据线也能实时控屏</text>
+</svg>

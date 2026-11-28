@@ -1,12 +1,11 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
-import { fmtLoopMode, fmtTime, IP_ACTION_LABELS, RUN_STATUS_LABELS } from "../api/client";
+import { fmtTime, IP_ACTION_LABELS, RUN_STATUS_LABELS } from "../api/client";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import type {
   DeviceHistoryRecord,
   HistoryRunFilter,
   HistorySubTab,
   IpLogRecord,
-  SavedTaskRecord,
   StreamTelemetryRecord,
   StreamTelemetrySummary,
   TabId,
@@ -19,7 +18,6 @@ interface HistoryPanelProps {
   subTab: HistorySubTab;
   onChangeSubTab: (tab: HistorySubTab) => void;
   runs: TaskRunRecord[];
-  savedTasks: SavedTaskRecord[];
   deviceHistory: DeviceHistoryRecord[];
   ipLogs: IpLogRecord[];
   telemetrySummary: StreamTelemetrySummary | null;
@@ -30,23 +28,19 @@ interface HistoryPanelProps {
   onChangeTelemetrySerialFilter: (serial: string) => void;
   onRefreshHistory: () => Promise<void>;
   onSwitchTab: (tab: TabId) => void;
-  onApplyTemplate: (tpl: SavedTaskRecord) => void;
   onReuseRun: (run: TaskRunRecord) => void;
-  onDeleteSavedTask: (id: number) => Promise<void>;
   onDeleteTaskRun: (id: number) => Promise<void>;
   onClearHistoryRuns: () => Promise<void>;
   onDeleteDeviceHistory: (id: number) => Promise<void>;
   onClearIpLogs: () => Promise<void>;
   onClearTelemetry: () => Promise<void>;
   onViewRunDetail: (runId: number) => Promise<void>;
-  onOpenTemplateDetail: (tpl: SavedTaskRecord) => void;
-  onEditTemplate: (tpl: SavedTaskRecord) => void;
   onOpenDeviceDetail: (d: DeviceHistoryRecord) => void;
   onOpenIpDetail: (l: IpLogRecord) => void;
   onFillWirelessFromDevice: (d: DeviceHistoryRecord) => void;
 }
 
-const SUB_TAB_ORDER: HistorySubTab[] = ["runs", "templates", "devices", "telemetry"];
+const SUB_TAB_ORDER: HistorySubTab[] = ["runs", "devices", "telemetry"];
 
 export function HistoryPanel({
   visible,
@@ -54,7 +48,6 @@ export function HistoryPanel({
   subTab,
   onChangeSubTab,
   runs,
-  savedTasks,
   deviceHistory,
   ipLogs,
   telemetrySummary,
@@ -65,17 +58,13 @@ export function HistoryPanel({
   onChangeTelemetrySerialFilter,
   onRefreshHistory,
   onSwitchTab,
-  onApplyTemplate,
   onReuseRun,
-  onDeleteSavedTask,
   onDeleteTaskRun,
   onClearHistoryRuns,
   onDeleteDeviceHistory,
   onClearIpLogs,
   onClearTelemetry,
   onViewRunDetail,
-  onOpenTemplateDetail,
-  onEditTemplate,
   onOpenDeviceDetail,
   onOpenIpDetail,
   onFillWirelessFromDevice,
@@ -96,7 +85,6 @@ export function HistoryPanel({
   }, [telemetrySamples, telemetrySerialFilter]);
   const { listRef, indicatorRef, itemRefs } = useSlidingIndicator<HistorySubTab>(subTab, visible, [
     runs.length,
-    savedTasks.length,
     deviceHistory.length,
     ipLogs.length,
     telemetrySamples.length,
@@ -145,8 +133,8 @@ export function HistoryPanel({
     >
       <div className="view-header">
         <div>
-          <h1 className="view-title">历史与模板</h1>
-          <p className="view-desc">执行轨迹、常用任务模板、设备与 IP 日志及推流监控。</p>
+          <h1 className="view-title">历史记录</h1>
+          <p className="view-desc">查看历史任务执行轨迹、设备与 IP 记录及画面诊断。</p>
         </div>
         <div className="btn-group">
           <label className="check-light" title="停留在历史记录页面时每 4 秒自动刷新">
@@ -194,23 +182,6 @@ export function HistoryPanel({
         </button>
         <button
           ref={(el) => {
-            itemRefs.current.templates = el;
-          }}
-          type="button"
-          className="sub-tab"
-          role="tab"
-          id="histTabTemplates"
-          tabIndex={subTab === "templates" ? 0 : -1}
-          aria-selected={subTab === "templates"}
-          onClick={() => switchSubTab("templates")}
-        >
-          <span>常用模板</span>
-          <span className="sub-tab-count tabular" id="histCountTemplates">
-            {savedTasks.length}
-          </span>
-        </button>
-        <button
-          ref={(el) => {
             itemRefs.current.devices = el;
           }}
           type="button"
@@ -221,7 +192,7 @@ export function HistoryPanel({
           aria-selected={subTab === "devices"}
           onClick={() => switchSubTab("devices")}
         >
-          <span>设备与 IP 日志</span>
+          <span>设备与 IP</span>
           <span className="sub-tab-count tabular" id="histCountDevices">
             {deviceHistory.length + ipLogs.length}
           </span>
@@ -238,7 +209,7 @@ export function HistoryPanel({
           aria-selected={subTab === "telemetry"}
           onClick={() => switchSubTab("telemetry")}
         >
-          <span>传输监控</span>
+          <span>画面诊断</span>
           <span className="sub-tab-count tabular" id="histCountTelemetry">
             {telemetrySummary?.samples ?? telemetrySamples.length}
           </span>
@@ -396,116 +367,7 @@ export function HistoryPanel({
         </div>
       </div>
 
-      {/* Sub-view 2: Saved Templates */}
-      <div
-        className="sub-view"
-        id="histViewTemplates"
-        hidden={subTab !== "templates"}
-        data-enter={subTab === "templates" ? subTabEnterDir : undefined}
-      >
-        <div className="table-toolbar">
-          <div className="toolbar-left">
-            <span className="field-hint">点击行或模板名称查看详情；模板可在控制台快捷载入，并同步步数与耗时上限。</span>
-          </div>
-        </div>
-        <div className="table-scroll">
-          <table className="bx-table bx-table-compact" aria-label="常用长任务模板">
-            <thead>
-              <tr>
-                <th scope="col">名称</th>
-                <th scope="col">策略</th>
-                <th scope="col">任务内容</th>
-                <th scope="col" className="col-actions">
-                  操作
-                </th>
-              </tr>
-            </thead>
-            <tbody id="savedTasksBody">
-              {!savedTasks.length ? (
-                <tr className="row-empty">
-                  <td colSpan={4} className="table-empty-cell">
-                    暂无已保存任务
-                  </td>
-                </tr>
-              ) : (
-                savedTasks.map((t) => {
-                  const loopText = fmtLoopMode(t.loop_mode, t.target_rounds);
-                  const ipHint = t.rotate_ip_every > 0 ? ` / 每 ${t.rotate_ip_every} 轮换 IP` : "";
-                  const strategySummary = `${loopText}${ipHint}`;
-                  const budgetParts: string[] = [];
-                  if (t.max_steps) budgetParts.push(`上限 ${t.max_steps} 步`);
-                  if (t.max_duration_sec !== null && t.max_duration_sec !== undefined) {
-                    budgetParts.push(t.max_duration_sec === 0 ? "不限时" : `${t.max_duration_sec} 秒`);
-                  }
-                  const budgetHint = budgetParts.length ? ` / ${budgetParts.join("，")}` : "";
-                  const strategyTooltip = `${loopText}，轮间延迟 ${t.round_delay_sec} 秒${ipHint}${budgetHint}`;
-                  return (
-                    <tr
-                      key={t.id}
-                      className="is-clickable-row"
-                      onClick={() => {
-                        if (window.getSelection()?.toString()) return;
-                        onOpenTemplateDetail(t);
-                      }}
-                    >
-                      <td>
-                        <button
-                          type="button"
-                          className="table-link-btn cell-ellipsis cell-ellipsis-name"
-                          title={t.name}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenTemplateDetail(t);
-                          }}
-                        >
-                          {t.name}
-                        </button>
-                      </td>
-                      <td>
-                        <div className="cell-ellipsis cell-ellipsis-strategy tabular" title={strategyTooltip}>
-                          {strategySummary}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="cell-ellipsis cell-ellipsis-task" title={t.task}>
-                          {t.task}
-                        </div>
-                      </td>
-                      <td className="col-actions" onClick={(e) => e.stopPropagation()}>
-                        <div className="btn-group-nowrap">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            onClick={() => onEditTemplate(t)}
-                          >
-                            编辑
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost-muted"
-                            onClick={() => void onDeleteSavedTask(t.id)}
-                          >
-                            删除
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            onClick={() => onApplyTemplate(t)}
-                          >
-                            加载
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Sub-view 3: Devices & IP Logs */}
+      {/* Sub-view 2: Devices & IP Logs */}
       <div
         className="sub-view"
         id="histViewDevices"

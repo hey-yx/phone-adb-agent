@@ -32,9 +32,15 @@ import {
   resolveAppPackageAlias,
 } from "../src/adb";
 import {
+  buildActionRepeatSignature,
+  encodeScreenshotForVlm,
+  getCollectedDedupKey,
   inferLaunchAppQuery,
+  mergeCollectedPayloads,
   normalizeCollectedPayload,
   normalizeCollectedPayloads,
+  normalizeCollectFields,
+  normalizeCollectFieldSpecs,
   normSwipeToPixels,
   normToPixel,
   orientScreenSize,
@@ -42,6 +48,7 @@ import {
   PhoneAgentRunner,
   summarizeCollectedPayload,
   UiTreeCircuitBreaker,
+  VLM_ATTEMPT_TIMEOUT_MS,
 } from "../src/agent";
 import { VlmConcurrencyLimiter } from "../src/agent-manager";
 import { AppDatabase } from "../src/db";
@@ -72,7 +79,26 @@ import {
   WS_VIDEO_FLAG_KEY,
 } from "../src/scrcpy-protocol";
 import { ScrcpyStreamManager } from "../src/scrcpy-stream";
+import {
+  classifyModelVision,
+  discoverPresets,
+  parseLsofListeningPorts,
+  parseSsListeningPorts,
+  probeModelEndpoint,
+} from "../src/local-presets";
 import { buildUiTreeDigest, formatUiTreeForPrompt, parseUiBounds, parseUiHierarchyXml } from "../src/ui-tree";
+import {
+  buildPersonaPromptSection,
+  isCommentTypingAction,
+  parseBulkCommentLines,
+  selectLibraryItemsForPrompt,
+} from "../src/personas";
+import { resolveModelCredentials } from "../src/utils";
+import {
+  buildCollectedDetailPairs,
+  buildDynamicCollectedTable,
+  parseCollectedPost,
+} from "../web/src/utils/collected";
 
 async function makePng(r = 120, g = 130, b = 140): Promise<Buffer> {
   return sharp({
@@ -339,6 +365,7 @@ describe("Long-task safety & SQLite persistence", () => {
     db.addIpLog("192.168.1.2:44757", "1.2.3.4", "check");
     expect(db.listIpLogs()[0]?.ip).toBe("1.2.3.4");
 
+    const initialSavedCount = db.listSavedTasks().length;
     const tpl = db.saveTaskTemplate({
       name: "连续刷赞",
       task: "刷视频点赞",
@@ -347,7 +374,7 @@ describe("Long-task safety & SQLite persistence", () => {
       round_delay_sec: 1.5,
       rotate_ip_every: 10,
     });
-    expect(db.listSavedTasks().length).toBe(1);
+    expect(db.listSavedTasks().length).toBe(initialSavedCount + 1);
 
     const runId = db.createTaskRun({
       serial: "192.168.1.2:44757",
@@ -373,11 +400,14 @@ describe("Long-task safety & SQLite persistence", () => {
     expect(db.listTaskEvents(runId).length).toBe(1);
 
     db.deleteSavedTask(tpl.id);
-    expect(db.listSavedTasks().length).toBe(0);
+    expect(db.listSavedTasks().length).toBe(initialSavedCount);
   });
 
   test("History and saved-task routes work end-to-end", async () => {
     const testApp = createApp(new AppDatabase(":memory:"));
+    const initListRes = await testApp.handle(new Request("http://localhost/api/tasks/saved"));
+    const initListed = (await initListRes.json()) as { tasks: Array<{ id: number }> };
+    const initCount = initListed.tasks.length;
     const createRes = await testApp.handle(
       new Request("http://localhost/api/tasks/saved", {
         method: "POST",
@@ -398,7 +428,7 @@ describe("Long-task safety & SQLite persistence", () => {
 
     const listRes = await testApp.handle(new Request("http://localhost/api/tasks/saved"));
     const listed = (await listRes.json()) as { tasks: Array<{ id: number }> };
-    expect(listed.tasks.length).toBe(1);
+    expect(listed.tasks.length).toBe(initCount + 1);
 
     const updateRes = await testApp.handle(
       new Request(`http://localhost/api/tasks/saved/${created.task.id}`, {
@@ -2511,5 +2541,1726 @@ describe("Audit regression fixes", () => {
     } finally {
       await Promise.race([appSrv.stop(true), Bun.sleep(50)]);
     }
+  });
+});
+
+describe("Local VLM preset discovery", () => {
+  test("classifyModelVision distinguishes verified, inferred, non-vision, and unknown models", () => {
+    expect(
+      classifyModelVision({
+        id: "wb-proxy/deepseek-v4.1-flash",
+        modalities: { input: ["text", "image"], output: ["text"] },
+      }),
+    ).toBe("verified");
+    expect(
+      classifyModelVision({
+        id: "wb-proxy/glm-5.3-flash",
+        modalities: { input: ["text"], output: ["text"] },
+      }),
+    ).toBe("non_vision");
+    expect(classifyModelVision({ id: "qwen2.5vl:7b", capabilities: ["completion", "vision"] })).toBe("verified");
+    expect(classifyModelVision({ id: "qwen2.5:7b", capabilities: ["completion"] })).toBe("non_vision");
+    expect(classifyModelVision({ id: "lm-vlm", type: "vlm" })).toBe("verified");
+    expect(classifyModelVision({ id: "bge-m3", type: "embeddings" })).toBe("non_vision");
+    expect(classifyModelVision({ id: "Qwen/Qwen2.5-VL-7B-Instruct" })).toBe("inferred");
+    expect(classifyModelVision({ id: "autoglm-phone-9b" })).toBe("inferred");
+    expect(classifyModelVision({ id: "custom-model-v1" })).toBe("unknown");
+  });
+
+  test("parseLsofListeningPorts extracts local ports and skips ignored system apps", () => {
+    const sample = [
+      "COMMAND     PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME",
+      "ControlCe   649  mac   10u  IPv4 0x1 0t0 TCP *:7000 (LISTEN)",
+      "WeChat    39660  mac   21u  IPv4 0x2 0t0 TCP 127.0.0.1:14013 (LISTEN)",
+      "ollama    11223  mac   12u  IPv4 0x3 0t0 TCP 127.0.0.1:11434 (LISTEN)",
+      "python3   88991  mac    4u  IPv4 0x4 0t0 TCP *:9123 (LISTEN)",
+    ].join("\n");
+    expect(parseLsofListeningPorts(sample)).toEqual([
+      { port: 11434, processName: "ollama" },
+      { port: 9123, processName: "python3" },
+    ]);
+  });
+
+  test("discoverPresets derives local OpenAI-compatible and Ollama presets without hardcoded ports", async () => {
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "http://127.0.0.1:9123/v1/models") {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "text-only-llm",
+                display_name: "Text Only",
+                modalities: { input: ["text"], output: ["text"] },
+              },
+              {
+                id: "fast-vlm",
+                display_name: "Fast VLM",
+                modalities: { input: ["text", "image"], output: ["text"] },
+                reasoning: false,
+                owned_by: "local-proxy",
+              },
+              {
+                id: "heavy-vlm-pro",
+                display_name: "Heavy VLM Pro",
+                modalities: { input: ["text", "image"], output: ["text"] },
+                reasoning: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "http://127.0.0.1:11434/api/tags") {
+        return new Response(
+          JSON.stringify({
+            models: [{ name: "qwen2.5vl:7b" }, { name: "qwen2.5:7b" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "http://127.0.0.1:11434/api/show") {
+        const body = JSON.parse(String(init?.body || "{}")) as { name?: string };
+        const caps = body.name === "qwen2.5vl:7b" ? ["completion", "vision"] : ["completion"];
+        return new Response(JSON.stringify({ capabilities: caps }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const presets = await discoverPresets({
+      fetchImpl: fakeFetch,
+      listListeningPorts: async () => [
+        { port: 9123, processName: "python3" },
+        { port: 11434, processName: "ollama" },
+      ],
+      env: {},
+      timeoutMs: 300,
+    });
+
+    const local9123 = presets.find((p) => p.base_url === "http://127.0.0.1:9123/v1");
+    expect(local9123).toBeTruthy();
+    expect(local9123?.source).toBe("local_service");
+    expect(local9123?.requires_api_key).toBe(false);
+    expect(local9123?.default_model).toBe("fast-vlm");
+    expect(local9123?.models?.map((m) => m.id)).toEqual(["fast-vlm", "heavy-vlm-pro"]);
+
+    const ollama = presets.find((p) => p.base_url === "http://127.0.0.1:11434/v1");
+    expect(ollama).toBeTruthy();
+    expect(ollama?.detected_kind).toBe("ollama");
+    expect(ollama?.default_model).toBe("qwen2.5vl:7b");
+    expect(ollama?.models?.map((m) => m.id)).toEqual(["qwen2.5vl:7b"]);
+
+    // Cloud presets remain present, and non-running ports (e.g. 3425) are NOT emitted
+    expect(presets.some((p) => p.id === "qwen")).toBe(true);
+    expect(presets.some((p) => p.base_url.includes(":3425"))).toBe(false);
+  });
+
+  test("resolveModelCredentials allows loopback URLs without key while requiring keys for remote URLs", () => {
+    const localCreds = resolveModelCredentials({
+      api_key: "",
+      base_url: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5vl:7b",
+    });
+    expect(localCreds.ok).toBe(true);
+    if (localCreds.ok) {
+      expect(localCreds.apiKey).toBe("local");
+    }
+
+    const prevDash = process.env.DASHSCOPE_API_KEY;
+    const prevOpenAi = process.env.OPENAI_API_KEY;
+    const prevVlm = process.env.VLM_API_KEY;
+    delete process.env.DASHSCOPE_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.VLM_API_KEY;
+    try {
+      const remoteCreds = resolveModelCredentials({
+        api_key: "",
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model: "qwen-vl-max",
+      });
+      expect(remoteCreds.ok).toBe(false);
+    } finally {
+      if (prevDash !== undefined) process.env.DASHSCOPE_API_KEY = prevDash;
+      if (prevOpenAi !== undefined) process.env.OPENAI_API_KEY = prevOpenAi;
+      if (prevVlm !== undefined) process.env.VLM_API_KEY = prevVlm;
+    }
+  });
+
+  test("POST /api/presets/probe validates and probes custom OpenAI-compatible endpoints", async () => {
+    const badRes = await app.handle(
+      new Request("http://localhost/api/presets/probe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ base_url: "not-a-url" }),
+      }),
+    );
+    expect(badRes.status).toBe(400);
+
+    const probed = await probeModelEndpoint("http://127.0.0.1:8000", {
+      fetchImpl: (async (url) => {
+        if (String(url) === "http://127.0.0.1:8000/v1/models") {
+          return new Response(JSON.stringify({ data: [{ id: "Qwen2.5-VL-7B-Instruct" }] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      }) as typeof fetch,
+      timeoutMs: 300,
+    });
+    expect(probed.ok).toBe(true);
+    expect(probed.base_url).toBe("http://127.0.0.1:8000/v1");
+    expect(probed.models[0]?.id).toBe("Qwen2.5-VL-7B-Instruct");
+    expect(probed.models[0]?.vision_confidence).toBe("inferred");
+  });
+
+  test("discoverPresets covers Docker Model Runner, SGLang, Jan, auth-gated gateways, and ss parsing", async () => {
+    const ssSample = [
+      "State   Recv-Q  Send-Q  Local Address:Port   Peer Address:Port  Process",
+      'LISTEN  0       128     127.0.0.1:30000      0.0.0.0:*          users:(("python3",pid=100,fd=3))',
+      'LISTEN  0       128     *:1337               *:*                users:(("jan",pid=101,fd=4))',
+    ].join("\n");
+    expect(parseSsListeningPorts(ssSample)).toEqual([
+      { port: 30000, processName: "python3" },
+      { port: 1337, processName: "jan" },
+    ]);
+
+    const fakeFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "http://127.0.0.1:12434/engines/v1/models") {
+        return new Response(JSON.stringify({ data: [{ id: "ai/qwen2.5-vl" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "http://127.0.0.1:30000/v1/models") {
+        return new Response(JSON.stringify({ data: [{ id: "Qwen/Qwen3-VL-8B-Instruct" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "http://127.0.0.1:4000/v1/models") {
+        return new Response(JSON.stringify({ error: { message: "Invalid Bearer API key" } }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const presets = await discoverPresets({
+      fetchImpl: fakeFetch,
+      listListeningPorts: async () => [],
+      env: {},
+      timeoutMs: 300,
+    });
+
+    const dmr = presets.find((p) => p.base_url === "http://127.0.0.1:12434/engines/v1");
+    expect(dmr?.detected_kind).toBe("docker_model_runner");
+    expect(dmr?.default_model).toBe("ai/qwen2.5-vl");
+
+    const sglang = presets.find((p) => p.base_url === "http://127.0.0.1:30000/v1");
+    expect(sglang?.label).toContain("SGLang");
+    expect(sglang?.default_model).toBe("Qwen/Qwen3-VL-8B-Instruct");
+
+    const litellm = presets.find((p) => p.base_url === "http://127.0.0.1:4000/v1");
+    expect(litellm?.requires_api_key).toBe(true);
+    expect(litellm?.label).toContain("需填 API Key");
+  });
+
+  test("Run-15 fixes: collect field aliases, tag splitting, comment count rescue, deduplication, and click->tap alias", async () => {
+    const xhsApp = "topResumedActivity=ActivityRecord{1 u999 com.xingin.xhs/.index.v2.IndexActivityV2}";
+
+    // 1) Alias mapping (search_keyword/post_time/topic_tags) + comment count rescue from comments:["218"]
+    const post2 = normalizeCollectedPayload(
+      {
+        action: "collect",
+        collected: {
+          search_keyword: "实习",
+          topic_tags: "无",
+          post_time: "6d ago",
+          title: "想问问这种靠谱吗",
+          author: "不要啊",
+          content: "想问问这种买的靠谱吗",
+          likes: "201",
+          collects: "73",
+          comments: ["218"],
+        },
+      },
+      xhsApp,
+    );
+    expect(post2?.keyword).toBe("实习");
+    expect(post2?.publish_info).toBe("6d ago");
+    expect(post2?.comments_count).toBe("218");
+    expect(post2?.comments).toBeUndefined();
+    expect(post2?.tags).toBeUndefined();
+    expect(post2?.search_keyword).toBeUndefined();
+    expect(post2?.post_time).toBeUndefined();
+    expect(post2?.topic_tags).toBeUndefined();
+
+    // 2) Tag splitting on space-separated #tags and Chinese dunhao '、'
+    const post1 = normalizeCollectedPayload(
+      {
+        title: "舍友实习的公司又被查了",
+        author: "YVV",
+        content: "空壳公司被查了",
+        tags: ["#实习备案 #虚假实习 #专升本 #实习照片"],
+      },
+      xhsApp,
+    );
+    expect(post1?.tags).toEqual(["#实习备案", "#虚假实习", "#专升本", "#实习照片"]);
+
+    const post5 = normalizeCollectedPayload(
+      {
+        title: "实习签到",
+        author: "Re",
+        content: "每天上班打卡干三个月",
+        tags: ["家人们求助、实习日记、实习签到、大学生实习"],
+      },
+      xhsApp,
+    );
+    expect(post5?.tags).toEqual(["家人们求助", "实习日记", "实习签到", "大学生实习"]);
+
+    // 3) Stripping appended summary trailer from content & extracting inline #tags
+    const post6 = normalizeCollectedPayload(
+      {
+        title: "实习怎么办",
+        author: "小红薯633FA606",
+        content:
+          "没招了，我必须得搞定这个章#实习 #大学生；话题标签：#实习 #大学生；当前搜索关键词：实习怎么办；点赞16、收藏2、评论53",
+      },
+      xhsApp,
+    );
+    expect(post6?.content).toBe("没招了，我必须得搞定这个章#实习 #大学生");
+    expect(post6?.keyword).toBe("实习怎么办");
+    expect(post6?.likes).toBe("16");
+    expect(post6?.collects).toBe("2");
+    expect(post6?.comments_count).toBe("53");
+    expect(post6?.tags).toEqual(["#实习", "#大学生"]);
+
+    // 4) Dedup key & DB upsertCollectedPost distinguish different authors and merge same-author re-collects
+    const db = new AppDatabase(":memory:");
+    const runId = db.createTaskRun({
+      serial: "dev-xhs",
+      task: "采集小红书",
+      model: "qwenwork/flash",
+      base_url: "http://127.0.0.1:3425/v1",
+      loop_mode: "once",
+      target_rounds: 1,
+    });
+    const first = normalizeCollectedPayload(
+      { title: "实习怎么办", author: "小红薯633FA606", content: "短正文", likes: "15", keyword: "实习怎么办" },
+      xhsApp,
+    )!;
+    const dup = normalizeCollectedPayload(
+      {
+        title: "实习怎么办",
+        author: "小红薯633FA606",
+        content: "更完整的正文内容补充说明#实习",
+        likes: "16",
+        comments_count: "53",
+        keyword: "实习怎么办",
+      },
+      xhsApp,
+    )!;
+    const otherAuthor = normalizeCollectedPayload(
+      { title: "实习怎么办", author: "我要减肥！", content: "另一位用户的帖子", keyword: "实习" },
+      xhsApp,
+    )!;
+
+    expect(getCollectedDedupKey(first)).toBe(getCollectedDedupKey(dup));
+    expect(getCollectedDedupKey(first)).not.toBe(getCollectedDedupKey(otherAuthor));
+    expect(mergeCollectedPayloads(first, dup).changed).toBe(true);
+
+    const r1 = db.upsertCollectedPost({ run_id: runId, serial: "dev-xhs", payload: first });
+    const r2 = db.upsertCollectedPost({ run_id: runId, serial: "dev-xhs", payload: dup });
+    const r3 = db.upsertCollectedPost({ run_id: runId, serial: "dev-xhs", payload: otherAuthor });
+    expect(r1.inserted).toBe(true);
+    expect(r2.inserted).toBe(false);
+    expect(r2.record.id).toBe(r1.record.id);
+    expect(r2.record.content).toBe("更完整的正文内容补充说明#实习");
+    expect(r2.record.comments_count).toBe("53");
+    expect(r3.inserted).toBe(true);
+    expect(db.countCollectedPosts(runId)).toBe(2);
+
+    // Schema-free custom-field items also deduplicate and preserve merged extras
+    const shopA1 = normalizeCollectedPayload({ title: "海底捞", content: "人均120", price: "¥120" })!;
+    const shopA2 = normalizeCollectedPayload({ title: "海底捞", content: "人均120", rating: "4.9" })!;
+    const mergedShop = mergeCollectedPayloads(shopA1, shopA2);
+    expect(mergedShop.changed).toBe(true);
+    expect(mergedShop.merged.price).toBe("¥120");
+    expect(mergedShop.merged.rating).toBe("4.9");
+    const s1 = db.upsertCollectedPost({ run_id: runId, serial: "dev-xhs", payload: shopA1 });
+    const s2 = db.upsertCollectedPost({ run_id: runId, serial: "dev-xhs", payload: shopA2 });
+    expect(s1.inserted).toBe(true);
+    expect(s2.inserted).toBe(false);
+    const s2Raw = JSON.parse(s2.record.raw_json) as Record<string, unknown>;
+    expect(s2Raw.price).toBe("¥120");
+    expect(s2Raw.rating).toBe("4.9");
+
+    // 5) PhoneAgentRunner maps "click" -> "tap", skips duplicate collect, and injects collected summary in prompt
+    const png1 = await sharp({
+      create: { width: 100, height: 200, channels: 3, background: { r: 30, g: 30, b: 30 } },
+    })
+      .png()
+      .toBuffer();
+    const png2 = await sharp({
+      create: { width: 100, height: 200, channels: 3, background: { r: 220, g: 220, b: 220 } },
+    })
+      .png()
+      .toBuffer();
+    let frameIdx = 0;
+    const tappedCoords: Array<{ x: number; y: number }> = [];
+    const fakeAdb = {
+      getScreenSize: async () => ({ width: 1080, height: 2374 }),
+      getCurrentApp: async () => xhsApp,
+      dumpUiHierarchyXml: async () => "<hierarchy></hierarchy>",
+      tap: async (_serial: string, x: number, y: number) => {
+        tappedCoords.push({ x, y });
+      },
+    } as unknown as ADBController;
+
+    const collectedInRunner: unknown[] = [];
+    const events: Array<{ type: string; action?: string; message: string }> = [];
+    const userPrompts: string[] = [];
+    let stepCall = 0;
+    const runner = new PhoneAgentRunner(
+      fakeAdb,
+      "dev-xhs",
+      "采集小红书笔记",
+      "sk-test",
+      "http://127.0.0.1:1/v1",
+      "qwenwork/flash",
+      { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.05 },
+      (ev) => events.push({ type: ev.type, action: ev.action, message: ev.message }),
+      undefined,
+      undefined,
+      async () => ({ bytes: frameIdx++ % 2 === 0 ? png1 : png2, source: "scrcpy" }),
+      false,
+      {
+        onCollect: (payload) => {
+          collectedInRunner.push(payload);
+        },
+      },
+    );
+
+    const responses = [
+      JSON.stringify({
+        thought: "第一条收集",
+        action: "collect",
+        collected: { title: "实习怎么办", author: "小红薯633FA606", content: "正文内容", keyword: "实习怎么办" },
+      }),
+      JSON.stringify({
+        thought: "重复收集同一条",
+        action: "collect",
+        collected: { title: "实习怎么办", author: "小红薯633FA606", content: "正文内容", keyword: "实习怎么办" },
+      }),
+      JSON.stringify({
+        thought: "使用 click 别名点击",
+        action: "click",
+        x: 500,
+        y: 500,
+      }),
+      JSON.stringify({
+        thought: "完成",
+        action: "finish",
+        reason: "done",
+      }),
+    ];
+    // Stub OpenAI client completion call inside runner
+    (
+      runner as unknown as {
+        client: { chat: { completions: { create: (body: Record<string, unknown>) => Promise<unknown> } } };
+      }
+    ).client = {
+      chat: {
+        completions: {
+          create: async (body: Record<string, unknown>) => {
+            const messages = body.messages as Array<{ content: unknown }>;
+            const userMsg = messages[1]?.content as Array<{ type: string; text?: string }>;
+            userPrompts.push(userMsg.find((p) => p.type === "text")?.text ?? "");
+            const content = responses[stepCall++] ?? responses[responses.length - 1]!;
+            return { choices: [{ message: { content } }] };
+          },
+        },
+      },
+    };
+
+    await runner.run();
+    expect(collectedInRunner.length).toBe(1);
+    expect(tappedCoords.length).toBe(1);
+    expect(events.some((e) => e.message.includes("已跳过重复采集"))).toBe(true);
+    expect(events.some((e) => e.action === "tap")).toBe(true);
+    expect(userPrompts[1]).toContain("本轮已采集清单（共 1 条");
+    expect(userPrompts[1]).toContain("《实习怎么办》 · 小红薯633FA606");
+  });
+});
+
+describe("Personas & Comment Library", () => {
+  test("AppDatabase seeds defaults once, supports persona & library CRUD, bulk import, and saved_tasks fields", async () => {
+    const db = new AppDatabase(":memory:");
+    const initialPersonas = db.listPersonas();
+    const initialLibs = db.listCommentLibraries();
+    expect(initialPersonas.length).toBeGreaterThanOrEqual(4);
+    expect(initialLibs.length).toBeGreaterThanOrEqual(2);
+
+    const parsedBulk = parseBulkCommentLines(
+      "种草推荐 | 续航真顶，露营用两天还有电\n[避坑提醒] 注意看防水等级，雨天别买IPX2以下\n纯路人点赞\n种草推荐 | 续航真顶，露营用两天还有电",
+    );
+    expect(parsedBulk).toEqual([
+      { content: "续航真顶，露营用两天还有电", scene_tag: "种草推荐", weight: 1 },
+      { content: "注意看防水等级，雨天别买IPX2以下", scene_tag: "避坑提醒", weight: 1 },
+      { content: "纯路人点赞", scene_tag: "", weight: 1 },
+    ]);
+
+    const customPersona = db.createPersona({
+      name: "户外装备老炮",
+      role_tag: "硬核实测",
+      description: "经常徒步露营的老玩家",
+      tone_style: "干脆利落，15-35字",
+      comment_rules: "先结合视频和评论区观点，再自然带出装备建议",
+      default_intent: "推荐轻量化防水露营灯",
+      default_comment_mode: "hybrid",
+    });
+    expect(customPersona.name).toBe("户外装备老炮");
+    expect(customPersona.default_comment_mode).toBe("hybrid");
+
+    const customLib = db.createCommentLibrary({
+      name: "露营灯评论库",
+      description: "露营类短视频评论素材",
+      persona_id: customPersona.id,
+    });
+    expect(db.getPersona(customPersona.id)?.default_library_id).toBe(customLib.id);
+    const addedItems = db.createCommentItemsBulk(customLib.id, parsedBulk);
+    expect(addedItems.length).toBe(3);
+    expect(db.getCommentLibrary(customLib.id)?.enabled_count).toBe(3);
+
+    db.markCommentItemUsed(addedItems[0]!.id);
+    expect(db.getCommentItem(addedItems[0]!.id)?.use_count).toBe(1);
+    db.resetLibraryUsage(customLib.id);
+    expect(db.getCommentItem(addedItems[0]!.id)?.use_count).toBe(0);
+
+    const tpl = db.saveTaskTemplate({
+      name: "刷露营视频评论",
+      task: "打开抖音刷露营相关视频并评论",
+      loop_mode: "count",
+      target_rounds: 5,
+      round_delay_sec: 2,
+      rotate_ip_every: 0,
+      persona_id: customPersona.id,
+      library_id: customLib.id,
+      comment_mode: "hybrid",
+      promo_intent: "顺带推荐轻量化露营灯",
+    });
+    expect(tpl.persona_id).toBe(customPersona.id);
+    expect(tpl.library_id).toBe(customLib.id);
+    expect(tpl.comment_mode).toBe("hybrid");
+    expect(tpl.promo_intent).toBe("顺带推荐轻量化露营灯");
+  });
+
+  test("Persona routes, bulk import, and AgentManager validation work end-to-end", async () => {
+    const db = new AppDatabase(":memory:");
+    const testApp = createApp(db);
+
+    const listPersonasRes = await testApp.handle(new Request("http://localhost/api/personas"));
+    expect(listPersonasRes.status).toBe(200);
+    const { personas } = (await listPersonasRes.json()) as { personas: Array<{ id: number; name: string }> };
+    expect(personas.length).toBeGreaterThanOrEqual(4);
+
+    const createLibRes = await testApp.handle(
+      new Request("http://localhost/api/comment-libraries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "空测试库", description: "用于校验空库拦截" }),
+      }),
+    );
+    expect(createLibRes.status).toBe(200);
+    const { library: emptyLib } = (await createLibRes.json()) as { library: { id: number } };
+
+    // library_only with empty library should fail fast with 400
+    const startEmptyRes = await testApp.handle(
+      new Request("http://localhost/api/agent/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serial: "emulator-5554",
+          task: "刷文章发评论",
+          api_key: "local",
+          base_url: "http://127.0.0.1:11434/v1",
+          model: "qwen3-vl",
+          library_id: emptyLib.id,
+          comment_mode: "library_only",
+        }),
+      }),
+    );
+    expect(startEmptyRes.status).toBe(400);
+    const errBody = (await startEmptyRes.json()) as { detail: string };
+    expect(errBody.detail).toContain("没有已启用的评论条目");
+
+    // Bulk import items via route
+    const bulkRes = await testApp.handle(
+      new Request(`http://localhost/api/comment-libraries/${emptyLib.id}/items`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bulk_text: "场景A | 第一条评论\n场景B | 第二条评论",
+        }),
+      }),
+    );
+    expect(bulkRes.status).toBe(200);
+    const bulkData = (await bulkRes.json()) as { created_count: number; items: Array<{ id: number; scene_tag: string }> };
+    expect(bulkData.created_count).toBe(2);
+    expect(bulkData.items[0]?.scene_tag).toBe("场景A");
+  });
+
+  test("buildPersonaPromptSection and PhoneAgentRunner track library usage, comment mode, and search exemption", async () => {
+    const db = new AppDatabase(":memory:");
+    const persona = db.listPersonas()[0]!;
+    const lib = db.listCommentLibraries()[0]!;
+    const libItems = db.listCommentItems(lib.id, true);
+    expect(libItems.length).toBeGreaterThanOrEqual(2);
+
+    const usedInRun = new Set<number>([libItems[0]!.id]);
+    const ranked = selectLibraryItemsForPrompt(libItems, usedInRun, 10);
+    expect(ranked[ranked.length - 1]?.id).toBe(libItems[0]!.id);
+
+    const aiOnlyPrompt = buildPersonaPromptSection({
+      persona,
+      commentMode: "ai_only",
+      libraryName: lib.name,
+      promoIntent: "宣传新款便携咖啡机",
+      libraryItems: libItems,
+      usedIdsInRun: new Set(),
+      postedComments: [],
+    });
+    expect(aiOnlyPrompt).toContain("纯 AI 风格自由发挥（不使用内容库）");
+    expect(aiOnlyPrompt).toContain("宣传新款便携咖啡机");
+    expect(aiOnlyPrompt).not.toContain(`[ID:${libItems[0]!.id}]`);
+
+    const libOnlyPrompt = buildPersonaPromptSection({
+      persona,
+      commentMode: "library_only",
+      libraryName: lib.name,
+      promoIntent: "",
+      libraryItems: libItems,
+      usedIdsInRun: usedInRun,
+      postedComments: ["之前发过的一条评论"],
+    });
+    expect(libOnlyPrompt).toContain("严格使用内容库");
+    expect(libOnlyPrompt).toContain(`[ID:${libItems[0]!.id}] [本轮已用过-尽量避开]`);
+    expect(libOnlyPrompt).toContain("之前发过的一条评论");
+
+    expect(isCommentTypingAction("在搜索框输入关键词露营灯", "露营灯", {})).toBe(false);
+    expect(isCommentTypingAction("在评论输入框输入评论", "说得太对了", { comment_used: true })).toBe(true);
+
+    const png1 = await makePng(20, 40, 60);
+    const png2 = await makePng(80, 120, 160);
+    const png3 = await makePng(140, 180, 220);
+    const frames = [png1, png2, png3];
+    let frameIdx = 0;
+    const typedTexts: string[] = [];
+    const usedIdsCallback: number[] = [];
+    const events: Array<{ message: string; action?: string }> = [];
+    const capturedPrompts: string[] = [];
+
+    const fakeAdb = {
+      getScreenSize: async () => ({ width: 1080, height: 2400 }),
+      getCurrentApp: async () => "com.ss.android.ugc.aweme",
+      dumpUiHierarchyXml: async () => "",
+      screenshotBytes: async () => frames[frameIdx++ % frames.length]!,
+      inputText: async (_serial: string, text: string) => {
+        typedTexts.push(text);
+      },
+      tap: async () => {},
+      longPress: async () => {},
+      swipe: async () => {},
+      keyevent: async () => {},
+      launchApp: async () => "com.ss.android.ugc.aweme",
+      isScreenAwake: async () => true,
+      restorePreviousIme: async () => {},
+    } as unknown as ADBController;
+
+    const runner = new PhoneAgentRunner(
+      fakeAdb,
+      "dev-persona",
+      "刷露营视频并根据评论区氛围发评论",
+      "sk-test",
+      "http://127.0.0.1:1/v1",
+      "qwen-vl-max",
+      { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.05 },
+      (ev) => events.push({ message: ev.message, action: ev.action }),
+      undefined,
+      undefined,
+      async () => ({ bytes: frames[frameIdx++ % frames.length]!, source: "scrcpy" }),
+      false,
+      {
+        personaConfig: {
+          persona,
+          libraryId: lib.id,
+          libraryName: lib.name,
+          commentMode: "hybrid",
+          promoIntent: "自然推荐轻量化露营灯",
+          getLibraryItems: () => db.listCommentItems(lib.id, true),
+          onUseLibraryItem: (id) => {
+            usedIdsCallback.push(id);
+            db.markCommentItemUsed(id);
+          },
+        },
+      },
+    );
+
+    const firstItem = libItems[0]!;
+    const responses = [
+      JSON.stringify({
+        thought: "在搜索框输入搜索关键词",
+        action: "type",
+        text: "露营装备",
+      }),
+      JSON.stringify({
+        thought: "查看视频和评论区后，结合人设在评论区输入评论",
+        action: "type",
+        text: `${firstItem.content}（顺便安利下轻量化露营灯）`,
+        comment_used: true,
+        library_item_id: firstItem.id,
+      }),
+      JSON.stringify({
+        thought: "完成评论任务",
+        action: "finish",
+        reason: "done",
+      }),
+    ];
+    let stepCall = 0;
+    (
+      runner as unknown as {
+        client: { chat: { completions: { create: (body: Record<string, unknown>) => Promise<unknown> } } };
+      }
+    ).client = {
+      chat: {
+        completions: {
+          create: async (body: Record<string, unknown>) => {
+            const messages = body.messages as Array<{ content: unknown }>;
+            const userMsg = messages[1]?.content as Array<{ type: string; text?: string }>;
+            capturedPrompts.push(userMsg.find((p) => p.type === "text")?.text ?? "");
+            const content = responses[stepCall++] ?? responses[responses.length - 1]!;
+            return { choices: [{ message: { content } }] };
+          },
+        },
+      },
+    };
+
+    await runner.run();
+    expect(typedTexts).toEqual(["露营装备", `${firstItem.content}（顺便安利下轻量化露营灯）`]);
+    expect(usedIdsCallback).toEqual([firstItem.id]);
+    expect(db.getCommentItem(firstItem.id)?.use_count).toBe(1);
+    expect(events.some((e) => e.message.includes(`内容库#${firstItem.id}`))).toBe(true);
+    // Step 1 prompt includes persona + intent + library; Step 3 prompt should NOT include search keyword "露营装备" as posted comment, but SHOULD include posted comment!
+    expect(capturedPrompts[0]).toContain("【人物风格与评论策略】");
+    expect(capturedPrompts[0]).toContain("自然推荐轻量化露营灯");
+    expect(capturedPrompts[2]).toContain("本任务已发表过的评论");
+    expect(capturedPrompts[2]).toContain(firstItem.content);
+    expect(capturedPrompts[2]).not.toContain("- 露营装备\n");
+  });
+});
+
+describe("Schema-free & Chinese-alias collected rendering and normalization", () => {
+  test("normalizeCollectedPayload maps Chinese aliases, drops placeholders, and preserves custom fields", () => {
+    const xhsApp = "topResumedActivity=ActivityRecord{1 u999 com.xingin.xhs/.index.v2.IndexActivityV2}";
+    const cnPost = normalizeCollectedPayload(
+      {
+        action: "collect",
+        collected: {
+          关键词: "大学生找不到工作",
+          标题: "好崩溃呀0实习",
+          作者昵称: "奶蛙第一腿毛",
+          发帖正文: "大四会计学0实习求助",
+          话题标签: ["#应届生", "#求职"],
+          点赞数: "1048",
+          收藏数: "未显示",
+          评论数: "219",
+          发布时间: "Oct 17",
+          地区: "Guangxi",
+        },
+      },
+      xhsApp,
+    );
+    expect(cnPost?.keyword).toBe("大学生找不到工作");
+    expect(cnPost?.title).toBe("好崩溃呀0实习");
+    expect(cnPost?.author).toBe("奶蛙第一腿毛");
+    expect(cnPost?.content).toBe("大四会计学0实习求助");
+    expect(cnPost?.tags).toEqual(["#应届生", "#求职"]);
+    expect(cnPost?.likes).toBe("1048");
+    expect(cnPost?.collects).toBeUndefined();
+    expect(cnPost?.comments_count).toBe("219");
+    expect(cnPost?.publish_info).toBe("Oct 17");
+    expect(cnPost?.地区).toBe("Guangxi");
+    expect(cnPost?.标题).toBeUndefined();
+    expect(cnPost?.作者昵称).toBeUndefined();
+  });
+
+  test("frontend collected utils render legacy Chinese raw_json and arbitrary custom schemas without empty rows", async () => {
+    // 1) Legacy DB row where standard SQL columns are empty and raw_json has Chinese keys
+    const legacyRow = {
+      id: 14,
+      run_id: 16,
+      serial: "192.168.21.4:33595",
+      app_package: "com.xingin.xhs",
+      keyword: "",
+      note_type: "",
+      title: "",
+      author: "",
+      content: "",
+      tags_json: "[]",
+      likes: "",
+      collects: "",
+      comments_count: "",
+      publish_info: "",
+      comments_json: "[]",
+      raw_json: JSON.stringify({
+        关键词: "大学生找不到工作",
+        标题: "好崩溃呀0实习",
+        作者昵称: "奶蛙第一腿毛",
+        发帖正文: "大四会计学0实习求助",
+        话题标签: ["#应届生", "#求职"],
+        点赞数: "1048",
+        收藏数: "未显示",
+        评论数: "219",
+        发布时间: "Oct 17",
+        地区: "Guangxi",
+        app_package: "com.xingin.xhs",
+      }),
+      created_at: "2026-11-27T02:44:36.287Z",
+    };
+
+    const parsedLegacy = parseCollectedPost(legacyRow);
+    expect(parsedLegacy.sourceSummary).toBe("大学生找不到工作 · com.xingin.xhs");
+    expect(parsedLegacy.mainSummary).toBe("《好崩溃呀0实习》 大四会计学0实习求助");
+    expect(parsedLegacy.extraSummary).toContain("奶蛙第一腿毛");
+    expect(parsedLegacy.extraSummary).toContain("赞 1048");
+    expect(parsedLegacy.extraSummary).not.toContain("未显示");
+    expect(parsedLegacy.extraSummary).toContain("地区: Guangxi");
+
+    const legacyPairs = buildCollectedDetailPairs(legacyRow);
+    expect(legacyPairs.every(([, val]) => val && val !== "—")).toBe(true);
+    expect(legacyPairs.some(([label, val]) => label === "地区" && val === "Guangxi")).toBe(true);
+    expect(legacyPairs.some(([label]) => label === "精选评论")).toBe(false);
+
+    // 2) Completely schema-free custom fields without title/author/content
+    const customRow1 = {
+      id: 21,
+      run_id: 18,
+      serial: "dev-1",
+      app_package: "com.taobao.idlefish",
+      keyword: "",
+      note_type: "",
+      title: "",
+      author: "",
+      content: "",
+      tags_json: "[]",
+      likes: "",
+      collects: "",
+      comments_count: "",
+      publish_info: "",
+      comments_json: "[]",
+      raw_json: JSON.stringify({
+        商品名: "MacBook Pro 14",
+        价格: "¥5800",
+        成色: "95新",
+        地区: "杭州",
+      }),
+      created_at: "2026-11-27T03:00:00.000Z",
+    };
+    const parsedCustom = parseCollectedPost(customRow1);
+    expect(parsedCustom.mainSummary).toBe("商品名: MacBook Pro 14");
+    expect(parsedCustom.extraSummary).toBe("价格: ¥5800 · 成色: 95新 · 地区: 杭州");
+
+    const customPairs = buildCollectedDetailPairs(customRow1);
+    expect(customPairs.map(([k]) => k)).toEqual(["商品名", "价格", "成色", "地区", "来源设备 / 应用", "采集时间"]);
+
+    const dynLegacy = buildDynamicCollectedTable([legacyRow]);
+    expect(dynLegacy.columns.map((c) => c.label)).toEqual([
+      "关键词",
+      "标题",
+      "作者",
+      "正文内容",
+      "标签",
+      "点赞",
+      "评论数",
+      "补充信息",
+      "地区",
+    ]);
+
+    const dynCustom = buildDynamicCollectedTable([customRow1]);
+    expect(dynCustom.columns.map((c) => c.label)).toEqual(["商品名", "价格", "成色", "地区"]);
+    expect(dynCustom.rows[0]?.cells["custom:价格"]).toBe("¥5800");
+
+    // 3) CSV export merges legacy Chinese aliases into unified columns
+    const db = new AppDatabase(":memory:");
+    const testApp = createApp(db);
+    const runId = db.createTaskRun({
+      serial: "192.168.21.4:33595",
+      task: "采集",
+      model: "qwenwork/flash",
+      base_url: "http://127.0.0.1:3425/v1",
+      loop_mode: "once",
+      target_rounds: 1,
+    });
+    db.db
+      .query(
+        `INSERT INTO collected_posts (run_id, serial, app_package, raw_json, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(runId, "192.168.21.4:33595", "com.xingin.xhs", legacyRow.raw_json, legacyRow.created_at);
+    const csvRes = await testApp.handle(new Request(`http://localhost/api/collected/export?format=csv&run_id=${runId}`));
+    const csvText = await csvRes.text();
+    const headerLine = csvText.split("\r\n")[0]!;
+    expect(headerLine).toContain('"标题"');
+    expect(headerLine).toContain('"作者"');
+    expect(headerLine).toContain('"正文内容"');
+    expect(headerLine).toContain('"地区"');
+    expect(headerLine).not.toContain('"作者昵称"');
+    expect(headerLine).not.toContain('"发帖正文"');
+  });
+
+  test("task templates and runs persist collect_fields, inject prompt constraints, and order dynamic columns", async () => {
+    expect(normalizeCollectFields(["商品名, 价格", "店铺", "价格", " 成色 "])).toEqual([
+      "商品名",
+      "价格",
+      "店铺",
+      "成色",
+    ]);
+    expect(
+      normalizeCollectFieldSpecs([
+        { key: "price", label: "价格" },
+        { key: "shop_name", label: "店铺名称" },
+      ]),
+    ).toEqual([
+      { key: "price", label: "价格" },
+      { key: "shop_name", label: "店铺名称" },
+    ]);
+
+    const db = new AppDatabase(":memory:");
+    const testApp = createApp(db);
+
+    // Default collection templates seeded once
+    const listCollectRes = await testApp.handle(new Request("http://localhost/api/collect-templates"));
+    expect(listCollectRes.status).toBe(200);
+    const listCollectData = (await listCollectRes.json()) as {
+      templates: Array<{ id: number; name: string; fields: Array<{ key: string; label: string }> }>;
+    };
+    expect(listCollectData.templates.length).toBeGreaterThanOrEqual(2);
+
+    // Create, update, and bind custom collection template
+    const createCollectRes = await testApp.handle(
+      new Request("http://localhost/api/collect-templates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "测试商品采集模板",
+          description: "只采集商品名、价格和地区",
+          fields: [
+            { key: "product_name", label: "商品名称" },
+            { key: "price", label: "价格" },
+            { key: "region", label: "发货地" },
+          ],
+        }),
+      }),
+    );
+    expect(createCollectRes.status).toBe(200);
+    const createdCollect = (await createCollectRes.json()) as {
+      template: { id: number; name: string; fields: Array<{ key: string; label: string }> };
+    };
+    expect(createdCollect.template.fields).toEqual([
+      { key: "product_name", label: "商品名称" },
+      { key: "price", label: "价格" },
+      { key: "region", label: "发货地" },
+    ]);
+
+    const createRes = await testApp.handle(
+      new Request("http://localhost/api/tasks/saved", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "闲鱼比价采集",
+          task: "搜索 MacBook Pro 并采集商品信息",
+          loop_mode: "once",
+          collect_template_id: createdCollect.template.id,
+          collect_fields: [
+            { key: "price", label: "价格" },
+            { key: "product_name", label: "商品名称" },
+            { key: "region", label: "发货地" },
+          ],
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as {
+      task: { id: number; collect_template_id: number | null; collect_fields: Array<{ key: string; label: string }> };
+    };
+    expect(created.task.collect_template_id).toBe(createdCollect.template.id);
+    expect(created.task.collect_fields).toEqual([
+      { key: "price", label: "价格" },
+      { key: "product_name", label: "商品名称" },
+      { key: "region", label: "发货地" },
+    ]);
+
+    const updateRes = await testApp.handle(
+      new Request(`http://localhost/api/tasks/saved/${created.task.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "闲鱼比价采集",
+          task: "搜索 MacBook Pro 并采集商品信息",
+          loop_mode: "once",
+          collect_template_id: createdCollect.template.id,
+          collect_fields: [
+            { key: "region", label: "发货地" },
+            { key: "price", label: "价格" },
+            { key: "product_name", label: "商品名称" },
+          ],
+        }),
+      }),
+    );
+    expect(updateRes.status).toBe(200);
+    const updated = (await updateRes.json()) as {
+      task: { collect_fields: Array<{ key: string; label: string }> };
+    };
+    expect(updated.task.collect_fields.map((f) => f.key)).toEqual(["region", "price", "product_name"]);
+
+    // Strict restriction: Chinese label remaps to English key, and unlisted fields are stripped
+    const restricted = normalizeCollectedPayload(
+      {
+        action: "collect",
+        collected: {
+          商品名称: "MacBook Pro 14",
+          price: "¥5800",
+          发货地: "杭州",
+          多余字段: "不应保留",
+        },
+      },
+      "topResumedActivity=ActivityRecord{1 u0 com.taobao.idlefish/.MainActivity}",
+      createdCollect.template.fields,
+    );
+    expect(restricted).toEqual({
+      product_name: "MacBook Pro 14",
+      price: "¥5800",
+      region: "杭州",
+      app_package: "com.taobao.idlefish",
+    });
+
+    // Dynamic table + frontend labelMap display Chinese labels for English keys
+    const ordered = buildDynamicCollectedTable(
+      [
+        {
+          id: 1,
+          run_id: 1,
+          serial: "dev-1",
+          app_package: "com.taobao.idlefish",
+          keyword: "",
+          note_type: "",
+          title: "",
+          author: "",
+          content: "",
+          tags_json: "[]",
+          likes: "",
+          collects: "",
+          comments_count: "",
+          publish_info: "",
+          comments_json: "[]",
+          raw_json: JSON.stringify(restricted),
+          created_at: "2026-11-27T03:00:00.000Z",
+        },
+      ],
+      [{ key: "region", label: "发货地" }, { key: "price", label: "价格" }, { key: "product_name", label: "商品名称" }],
+    );
+    expect(ordered.columns.map((c) => c.label)).toEqual(["发货地", "价格", "商品名称"]);
+    expect(ordered.rows[0]?.cells["custom:price"]).toBe("¥5800");
+
+    // Verify upsertCollectedPost dedups content-only items without title
+    const dedupRunId = db.createTaskRun({
+      serial: "dev-1",
+      task: "内容去重测试",
+      model: "qwen-vl-max",
+      base_url: "http://127.0.0.1:1/v1",
+      loop_mode: "once",
+      target_rounds: 1,
+    });
+    const c1 = db.upsertCollectedPost({
+      run_id: dedupRunId,
+      serial: "dev-1",
+      payload: { content: "同一段无标题正文", app_package: "com.xingin.xhs" },
+    });
+    const c2 = db.upsertCollectedPost({
+      run_id: dedupRunId,
+      serial: "dev-1",
+      payload: { content: "同一段无标题正文", likes: "99", app_package: "com.xingin.xhs" },
+    });
+    expect(c1.inserted).toBe(true);
+    expect(c2.inserted).toBe(false);
+    expect(c2.record.likes).toBe("99");
+
+    // Verify PhoneAgentRunner injects planned collectFieldSpecs into VLM prompt & allows 5 distinct custom-key collects
+    const png1 = await makePng(20, 40, 60);
+    const png2 = await makePng(210, 210, 210);
+    let fIdx = 0;
+    const fakeAdb = {
+      getScreenSize: async () => ({ width: 1080, height: 2400 }),
+      getCurrentApp: async () => "com.taobao.idlefish",
+      dumpUiHierarchyXml: async () => "",
+    } as unknown as ADBController;
+    const prompts: string[] = [];
+    const collectedInRunner: unknown[] = [];
+    const runner = new PhoneAgentRunner(
+      fakeAdb,
+      "dev-1",
+      "采集商品价格",
+      "sk-test",
+      "http://127.0.0.1:1/v1",
+      "qwen-vl-max",
+      { ...DEFAULT_SAFETY_CONFIG, maxRepeatActions: 4, stepDelaySec: 0.05 },
+      () => {},
+      undefined,
+      undefined,
+      async () => ({ bytes: fIdx++ % 2 === 0 ? png1 : png2, source: "scrcpy" }),
+      false,
+      {
+        collectFieldSpecs: [
+          { key: "product_name", label: "商品名称" },
+          { key: "price", label: "价格" },
+          { key: "region", label: "发货地" },
+        ],
+        onCollect: (payload) => collectedInRunner.push(payload),
+      },
+    );
+    const runnerReplies = [1, 2, 3, 4, 5].map((n) =>
+      JSON.stringify({
+        action: "collect",
+        collected: { product_name: `商品 ${n}`, price: `¥${n * 100}`, region: "杭州" },
+      }),
+    );
+    runnerReplies.push(JSON.stringify({ action: "finish", reason: "done" }));
+    let rIdx = 0;
+    (
+      runner as unknown as {
+        client: { chat: { completions: { create: (body: Record<string, unknown>) => Promise<unknown> } } };
+      }
+    ).client = {
+      chat: {
+        completions: {
+          create: async (body: Record<string, unknown>) => {
+            const messages = body.messages as Array<{ content: unknown }>;
+            const userMsg = messages[1]?.content as Array<{ type: string; text?: string }>;
+            prompts.push(userMsg.find((p) => p.type === "text")?.text ?? "");
+            const content = runnerReplies[rIdx++] ?? runnerReplies[runnerReplies.length - 1]!;
+            return { choices: [{ message: { content } }] };
+          },
+        },
+      },
+    };
+    await runner.run();
+    expect(prompts[0]).toContain("【采集字段模板限制");
+    expect(prompts[0]).toContain("product_name（商品名称）");
+    expect(collectedInRunner.length).toBe(5);
+  });
+
+  test("Default seeds are business-neutral and external seed.json auto-injects idempotently", async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+
+    // 1. Built-in defaults should be generic / business-neutral
+    const defaultDb = new AppDatabase(":memory:");
+    const defaultPersonaNames = defaultDb.listPersonas().map((p) => p.name);
+    expect(defaultPersonaNames).not.toContain("实习求职过来人");
+    expect(defaultPersonaNames).toContain("真实体验分享者");
+    expect(defaultDb.listCollectionTemplates().map((t) => t.name)).toContain("图文笔记采集");
+    const defaultTaskNames = defaultDb.listSavedTasks().map((t) => t.name);
+    expect(defaultTaskNames).toContain("示例：推荐流快慢节奏浏览与互动");
+    expect(defaultTaskNames).toContain("示例：图文笔记关键词采集");
+    expect(defaultTaskNames).toContain("示例：电商商品搜索比价采集");
+    // Re-seeding default saved tasks via route is idempotent
+    const defaultApp = createApp(defaultDb);
+    const seedTasksRes = await defaultApp.handle(
+      new Request("http://localhost/api/tasks/saved/seed-defaults", { method: "POST" }),
+    );
+    expect(seedTasksRes.status).toBe(200);
+    const seedTasksJson = (await seedTasksRes.json()) as { added: number };
+    expect(seedTasksJson.added).toBe(0);
+    defaultDb.db.close();
+
+    // 2. External seed.json auto-detect & inject on init + idempotent re-apply
+    const dir = mkdtempSync(join(tmpdir(), "phone-adb-seed-test-"));
+    try {
+      const seedFile = join(dir, "seed.json");
+      writeFileSync(
+        seedFile,
+        JSON.stringify({
+          personas: [
+            {
+              name: "咖啡器材玩家",
+              role_tag: "手冲爱好者",
+              description: "关注萃取参数与性价比器材",
+              tone_style: "客观温和，20-40字",
+              comment_rules: "先看正文器材型号再聊体验",
+              default_comment_mode: "hybrid",
+              default_library_name: "咖啡器材互动库",
+            },
+          ],
+          comment_libraries: [
+            {
+              name: "咖啡器材互动库",
+              description: "手冲与意式器材评论素材",
+              persona_name: "咖啡器材玩家",
+              items: [
+                { scene_tag: "磨豆机", content: "这台刀盘均匀度确实稳，日常手冲够用了", weight: 3 },
+                { scene_tag: "水温", content: "深烘豆降两度水温喝起来苦感会少很多", weight: 2 },
+              ],
+            },
+          ],
+          collection_templates: [
+            {
+              name: "咖啡评测采集",
+              description: "采集咖啡器材评测字段",
+              fields: [
+                { key: "brand", label: "品牌" },
+                { key: "price", label: "价格" },
+              ],
+            },
+          ],
+          saved_tasks: [
+            {
+              name: "咖啡评测巡检",
+              task: "打开小红书搜索手冲磨豆机评测并评论采集",
+              loop_mode: "count",
+              target_rounds: 3,
+              persona_name: "咖啡器材玩家",
+              library_name: "咖啡器材互动库",
+              comment_mode: "hybrid",
+              promo_intent: "自然交流萃取体验",
+              collect_template_name: "咖啡评测采集",
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      const seededDb = new AppDatabase(":memory:", { seedPath: seedFile });
+      const personas = seededDb.listPersonas();
+      const libs = seededDb.listCommentLibraries();
+      const collectTpls = seededDb.listCollectionTemplates();
+      const savedTasks = seededDb.listSavedTasks();
+
+      expect(personas.map((p) => p.name)).toEqual(["咖啡器材玩家"]);
+      expect(libs.map((l) => l.name)).toEqual(["咖啡器材互动库"]);
+      expect(libs[0]?.item_count).toBe(2);
+      expect(personas[0]?.default_library_id).toBe(libs[0]?.id);
+      expect(collectTpls.map((t) => t.name)).toEqual(["咖啡评测采集"]);
+      expect(savedTasks.length).toBe(1);
+      expect(savedTasks[0]?.persona_id).toBe(personas[0]?.id);
+      expect(savedTasks[0]?.library_id).toBe(libs[0]?.id);
+      expect(savedTasks[0]?.collect_template_id).toBe(collectTpls[0]?.id);
+      expect(savedTasks[0]?.collect_fields).toEqual([
+        { key: "brand", label: "品牌" },
+        { key: "price", label: "价格" },
+      ]);
+
+      // Idempotent re-apply adds 0 duplicates
+      const reapply = seededDb.applySeedConfig(seedFile);
+      expect(reapply.added_personas).toBe(0);
+      expect(reapply.added_libraries).toBe(0);
+      expect(reapply.added_collect_templates).toBe(0);
+      expect(reapply.added_saved_tasks).toBe(0);
+      seededDb.db.close();
+
+      // 3. Invalid JSON seed falls back cleanly to built-in defaults
+      const badSeedFile = join(dir, "bad-seed.json");
+      writeFileSync(badSeedFile, "{ not valid json", "utf8");
+      const fallbackDb = new AppDatabase(":memory:", { seedPath: badSeedFile });
+      expect(fallbackDb.listPersonas().map((p) => p.name)).toContain("真实体验分享者");
+      fallbackDb.db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Cross-platform preflight discovery and Windows netstat parsing work cleanly", async () => {
+    const { parseNetstatListeningPorts } = await import("../src/local-presets");
+    const { formatPreflightReport, resolveScrcpyServerCandidates } = await import("../src/preflight");
+
+    const winNetstat = [
+      "Active Connections",
+      "  Proto  Local Address          Foreign Address        State           PID",
+      "  TCP    127.0.0.1:11434        0.0.0.0:0              LISTENING       1234",
+      "  TCP    0.0.0.0:8000           0.0.0.0:0              LISTENING       5678",
+      "  TCP    [::1]:1234             [::]:0                 LISTENING       9012",
+      "  TCP    127.0.0.1:5432         0.0.0.0:0              LISTENING       4444",
+      "  TCP    127.0.0.1:11434        127.0.0.1:55123        ESTABLISHED     1234",
+    ].join("\r\n");
+    const parsedWin = parseNetstatListeningPorts(winNetstat);
+    expect(parsedWin.map((p) => p.port)).toEqual([11434, 8000, 1234]);
+
+    const winCandidates = resolveScrcpyServerCandidates("C:\\tools\\scrcpy\\scrcpy.exe", "win32", undefined);
+    expect(winCandidates.some((c) => c.endsWith("scrcpy-server"))).toBe(true);
+    const linuxCandidates = resolveScrcpyServerCandidates("/usr/bin/scrcpy", "linux", undefined);
+    expect(linuxCandidates).toContain("/usr/share/scrcpy/scrcpy-server");
+    const macCandidates = resolveScrcpyServerCandidates("/opt/homebrew/bin/scrcpy", "darwin", undefined);
+    expect(macCandidates).toContain("/opt/homebrew/share/scrcpy/scrcpy-server");
+
+    const sampleMissing = {
+      ok: false,
+      platform: "win32" as NodeJS.Platform,
+      missing: ["scrcpy", "ffmpeg"] as Array<"adb" | "scrcpy" | "scrcpy-server" | "ffmpeg">,
+      tools: [
+        { id: "adb" as const, label: "ADB", ok: true, path: "C:\\adb.exe", version: "1.0.41" },
+        { id: "scrcpy" as const, label: "scrcpy", ok: false, path: "", version: "", detail: "missing scrcpy" },
+        { id: "scrcpy-server" as const, label: "scrcpy-server", ok: false, path: "", version: "" },
+        { id: "ffmpeg" as const, label: "ffmpeg", ok: false, path: "", version: "", detail: "missing ffmpeg" },
+      ],
+    };
+    expect(formatPreflightReport(sampleMissing, "win32")).toContain("scoop install adb scrcpy ffmpeg");
+    expect(formatPreflightReport(sampleMissing, "darwin")).toContain("brew install android-platform-tools scrcpy ffmpeg");
+    expect(formatPreflightReport(sampleMissing, "linux")).toContain("sudo apt install -y adb scrcpy ffmpeg");
+  });
+});
+
+describe("Built-in VitePress docs routes", () => {
+  test("GET /docs redirects to /docs/, /docs/go-console returns to /, and /docs/ serves built HTML", async () => {
+    const resRedirect = await app.handle(new Request("http://127.0.0.1/docs"));
+    expect(resRedirect.status).toBe(302);
+    expect(resRedirect.headers.get("location")).toBe("/docs/");
+
+    const resGoConsole = await app.handle(new Request("http://127.0.0.1/docs/go-console"));
+    expect(resGoConsole.status).toBe(302);
+    expect(resGoConsole.headers.get("location")).toBe("/");
+
+    const resIndex = await app.handle(new Request("http://127.0.0.1/docs/"));
+    expect(resIndex.status).toBe(200);
+    const html = await resIndex.text();
+    expect(html).toContain("Phone ADB Agent");
+    expect(html).toContain('<link rel="canonical" href="https://hey-yx.com/phoneagent/docs/">');
+    expect(html).toContain("https://hey-yx.com/phoneagent/docs/og-cover.png");
+    expect(html).toContain('"@type":"SoftwareApplication"');
+
+    const resGuide = await app.handle(new Request("http://127.0.0.1/docs/guide/quickstart"));
+    expect(resGuide.status).toBe(200);
+    const guideHtml = await resGuide.text();
+    expect(guideHtml).toContain("3 分钟快速上手");
+    expect(guideHtml).toContain('<link rel="canonical" href="https://hey-yx.com/phoneagent/docs/guide/quickstart">');
+    expect(guideHtml).toContain('"@type":"TechArticle"');
+
+    const resCompare = await app.handle(new Request("http://127.0.0.1/docs/guide/architecture-comparison"));
+    expect(resCompare.status).toBe(200);
+    const compareHtml = await resCompare.text();
+    expect(compareHtml).toContain("架构原理与方案对比");
+    expect(compareHtml).toContain('"@type":"TechArticle"');
+
+    const resFaq = await app.handle(new Request("http://127.0.0.1/docs/guide/faq"));
+    expect(resFaq.status).toBe(200);
+    const faqHtml = await resFaq.text();
+    expect(faqHtml).toContain('"@type":"FAQPage"');
+    expect(faqHtml).toContain('"@type":"BreadcrumbList"');
+  });
+
+  test("serves root and docs logo, favicon, SEO, and GEO assets with expected Content-Type", async () => {
+    const cases: Array<{ path: string; contentType: string; contains?: string }> = [
+      { path: "/favicon.svg", contentType: "image/svg+xml" },
+      { path: "/favicon.ico", contentType: "image/x-icon" },
+      { path: "/favicon-32x32.png", contentType: "image/png" },
+      { path: "/apple-touch-icon.png", contentType: "image/png" },
+      { path: "/logo.svg", contentType: "image/svg+xml" },
+      { path: "/og-cover.png", contentType: "image/png" },
+      { path: "/docs/favicon.svg", contentType: "image/svg+xml" },
+      { path: "/docs/logo.svg", contentType: "image/svg+xml" },
+      { path: "/docs/og-cover.png", contentType: "image/png" },
+      { path: "/docs/robots.txt", contentType: "text/plain", contains: "Sitemap: https://hey-yx.com/phoneagent/docs/sitemap.xml" },
+      { path: "/docs/sitemap.xml", contentType: "application/xml", contains: "https://hey-yx.com/phoneagent/docs/guide/architecture-comparison" },
+      { path: "/docs/llms.txt", contentType: "text/plain", contains: "https://hey-yx.com/phoneagent/docs/llms-full.txt" },
+      { path: "/docs/llms-full.txt", contentType: "text/plain", contains: "Phone ADB Agent" },
+      { path: "/docs/guide/quickstart.md", contentType: "text/markdown", contains: "Canonical URL: https://hey-yx.com/phoneagent/docs/guide/quickstart" },
+    ];
+
+    for (const item of cases) {
+      const res = await app.handle(new Request(`http://127.0.0.1${item.path}`));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")?.toLowerCase()).toContain(item.contentType);
+      const buf = await res.arrayBuffer();
+      expect(buf.byteLength).toBeGreaterThan(0);
+      if (item.contains) {
+        const text = new TextDecoder().decode(buf);
+        expect(text).toContain(item.contains);
+      }
+    }
+  });
+});
+
+describe("Collected field formatting and raw screencap parsing", () => {
+  test("formatCollectedFieldValue, normalizeCollectedPayload, and formatUiTreeForPrompt preserve original layout losslessly", async () => {
+    const { formatCollectedFieldValue } = await import("../web/src/utils/collected");
+
+    expect(formatCollectedFieldValue("¥5800")).toBe("¥5800");
+    expect(formatCollectedFieldValue("第一行\\n第二行\\t缩进")).toBe("第一行\n第二行\t缩进");
+    expect(formatCollectedFieldValue('["评论一","评论二"]')).toBe("1. 评论一\n2. 评论二");
+    expect(formatCollectedFieldValue('{"price":"5800","city":"杭州"}')).toBe('{\n  "price": "5800",\n  "city": "杭州"\n}');
+
+    // Original single-paragraph prose is preserved verbatim without artificial line chopping
+    const singleParagraph =
+      "本人26届毕业生，7月毕业到现在投了快500份简历了，大部分都石沉大海或者初筛挂掉，希望能赶在年底前顺利上岸拿到心仪的工作机会。";
+    expect(formatCollectedFieldValue(singleParagraph)).toBe(singleParagraph);
+
+    // Multi-line & blank-line layout is preserved verbatim across UI tree -> normalize -> storage -> UI display
+    const originalLayout = "第一行\n第二行\n\n第二段第一句\n第二段第二句";
+    const normalized = normalizeCollectedPayload({
+      action: "collect",
+      collected: {
+        title: "原文排版测试",
+        content: originalLayout,
+        notes: "要点一\\n要点二\\n\\n补充说明",
+      },
+    });
+    expect(normalized?.content).toBe(originalLayout);
+    expect(normalized?.notes).toBe("要点一\n要点二\n\n补充说明");
+    expect(formatCollectedFieldValue(normalized?.content ?? "")).toBe(originalLayout);
+
+    // Long multi-paragraph UI tree TextView (>240 chars) preserves \n and \n\n without early truncation
+    const longMultiPara = `${"第一段内容展示原文排版细节。".repeat(12)}\n\n${"第二段内容继续保留完整段落。".repeat(10)}`;
+    const escapedXml = longMultiPara.replace(/\n/g, "&#10;");
+    const treePrompt = formatUiTreeForPrompt(
+      parseUiHierarchyXml(
+        `<hierarchy rotation="0"><node text="${escapedXml}" class="android.widget.TextView" bounds="[0,100][800,600]" /></hierarchy>`,
+        1080,
+        2400,
+      ),
+    );
+    expect(treePrompt).toContain("\\n\\n第二段内容继续保留完整段落");
+  });
+
+  test("parseRawScreencapFrame handles 12-byte, 16-byte RGBA, RGB_888, and invalid buffers", async () => {
+    const { parseRawScreencapFrame } = await import("../src/adb");
+
+    // 12-byte Android <=10 RGBA_8888 header
+    const w = 120;
+    const h = 80;
+    const buf12 = new Uint8Array(12 + w * h * 4);
+    const dv12 = new DataView(buf12.buffer);
+    dv12.setUint32(0, w, true);
+    dv12.setUint32(4, h, true);
+    dv12.setUint32(8, 1, true);
+    buf12[12] = 0xab;
+    const p12 = parseRawScreencapFrame(buf12);
+    expect(p12).not.toBeNull();
+    expect(p12?.width).toBe(120);
+    expect(p12?.height).toBe(80);
+    expect(p12?.channels).toBe(4);
+    expect(p12?.pixels[0]).toBe(0xab);
+
+    // 16-byte Android 11+ RGBA_8888 header with colorspace
+    const buf16 = new Uint8Array(16 + w * h * 4);
+    const dv16 = new DataView(buf16.buffer);
+    dv16.setUint32(0, w, true);
+    dv16.setUint32(4, h, true);
+    dv16.setUint32(8, 1, true);
+    dv16.setUint32(12, 0x080a0000, true);
+    buf16[16] = 0xcd;
+    const p16 = parseRawScreencapFrame(buf16);
+    expect(p16).not.toBeNull();
+    expect(p16?.channels).toBe(4);
+    expect(p16?.pixels[0]).toBe(0xcd);
+
+    // RGB_888 (3 channels)
+    const bufRgb = new Uint8Array(16 + w * h * 3);
+    const dvRgb = new DataView(bufRgb.buffer);
+    dvRgb.setUint32(0, w, true);
+    dvRgb.setUint32(4, h, true);
+    dvRgb.setUint32(8, 3, true);
+    const pRgb = parseRawScreencapFrame(bufRgb);
+    expect(pRgb?.channels).toBe(3);
+
+    // Unsupported pixel format -> null
+    const dvBadFmt = new DataView(buf16.slice().buffer);
+    dvBadFmt.setUint32(8, 99, true);
+    expect(parseRawScreencapFrame(new Uint8Array(dvBadFmt.buffer))).toBeNull();
+
+    // Truncated payload -> null
+    expect(parseRawScreencapFrame(buf16.subarray(0, 100))).toBeNull();
+  });
+});
+
+describe("Bugfix regressions", () => {
+  test("normalizeCollectedPayload preserves explicit non-canonical keys from allowedSpecs and upsertCollectedPost merges custom-field updates in place", () => {
+    const specs = [
+      { key: "desc", label: "商品描述" },
+      { key: "time", label: "上架时间" },
+    ];
+    const first = normalizeCollectedPayload(
+      { action: "collect", collected: { desc: "轻量露营灯", time: "2小时前" } },
+      "com.taobao.idlefish/MainActivity",
+      specs,
+    );
+    expect(first).not.toBeNull();
+    expect(first?.desc).toBe("轻量露营灯");
+    expect(first?.time).toBe("2小时前");
+
+    const db = new AppDatabase(":memory:");
+    const runId = db.createTaskRun({
+      serial: "DEV_CUSTOM",
+      task: "采集自定义字段",
+      model: "qwen-vl-max",
+      base_url: "https://example.com/v1",
+      loop_mode: "once",
+      target_rounds: 1,
+      collect_fields: specs,
+    });
+
+    const initialPayload = { desc: "轻量露营灯", app_package: "com.taobao.idlefish" };
+    const r1 = db.upsertCollectedPost({ run_id: runId, serial: "DEV_CUSTOM", payload: initialPayload });
+    expect(r1.inserted).toBe(true);
+
+    const mergedPayload = { ...initialPayload, time: "2小时前" };
+    const r2 = db.upsertCollectedPost({
+      run_id: runId,
+      serial: "DEV_CUSTOM",
+      payload: mergedPayload,
+      previousPayload: initialPayload,
+    });
+    expect(r2.inserted).toBe(false);
+    expect(db.countCollectedPosts(runId)).toBe(1);
+    expect(JSON.parse(r2.record.raw_json).time).toBe("2小时前");
+    db.db.close();
+  });
+
+  test("ScrcpyStreamManager fallback tiers run when internal startup cleanup occurs, and external stopStream still aborts", async () => {
+    const mgr = new ScrcpyStreamManager(new ADBController());
+    const attempts: Array<{ codecOptsBlacklisted: boolean; controlBlacklisted: boolean; raw: boolean }> = [];
+    const fakeInternals = mgr as unknown as {
+      startStreamInternal: (serial: string, opts: { maxSize: number; maxFps: number }) => Promise<unknown>;
+      ensureStream: (serial: string) => Promise<unknown>;
+      cleanupSession: (serial: string) => Promise<void>;
+      codecOptsBlacklist: Set<string>;
+      controlBlacklist: Set<string>;
+      rawFallbackSerials: Set<string>;
+      isDeviceOnline: (serial: string) => Promise<boolean>;
+    };
+
+    fakeInternals.isDeviceOnline = async () => true;
+    fakeInternals.startStreamInternal = async (serial: string) => {
+      const snap = {
+        codecOptsBlacklisted: fakeInternals.codecOptsBlacklist.has(serial),
+        controlBlacklisted: fakeInternals.controlBlacklist.has(serial),
+        raw: fakeInternals.rawFallbackSerials.has(serial),
+      };
+      attempts.push(snap);
+      // Simulate internal cleanupSession during failed startup attempt
+      await fakeInternals.cleanupSession(serial);
+      if (snap.codecOptsBlacklisted) {
+        return {
+          serial,
+          closed: false,
+          maxSize: 900,
+          maxFps: 30,
+          lastUsedAt: Date.now(),
+        };
+      }
+      return null;
+    };
+
+    const res = await fakeInternals.ensureStream("FALLBACK_DEV");
+    expect(res).not.toBeNull();
+    // 1st attempt + retryClean + codecOptsBlacklist tier
+    expect(attempts.length).toBe(3);
+    expect(attempts[2]?.codecOptsBlacklisted).toBe(true);
+    await mgr.dispose();
+
+    // Now verify external stopStream() aborts further fallback retries
+    const mgr2 = new ScrcpyStreamManager(new ADBController());
+    const internals2 = mgr2 as unknown as typeof fakeInternals;
+    let attempts2 = 0;
+    internals2.isDeviceOnline = async () => true;
+    internals2.startStreamInternal = async (serial: string) => {
+      attempts2++;
+      await mgr2.stopStream(serial);
+      return null;
+    };
+    const abortedRes = await internals2.ensureStream("ABORT_DEV");
+    expect(abortedRes).toBeNull();
+    expect(attempts2).toBe(1);
+    await mgr2.dispose();
+  });
+
+  test("parseLsofListeningPorts captures 0.0.0.0 listeners alongside loopback", () => {
+    const lsofOut = [
+      "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME",
+      "vllm    12345  mac   10u  IPv4 0x1234      0t0  TCP 0.0.0.0:8000 (LISTEN)",
+      "ollama  12346  mac   11u  IPv4 0x1235      0t0  TCP 127.0.0.1:11434 (LISTEN)",
+    ].join("\n");
+    const parsed = parseLsofListeningPorts(lsofOut);
+    expect(parsed.map((p) => p.port)).toEqual([8000, 11434]);
+  });
+
+  test("VLM timeout is 30s, tap repeat detection buckets nearby coords, UiTreeCircuitBreaker cools down, and PhoneAgentRunner emits tap feedback", async () => {
+    expect(VLM_ATTEMPT_TIMEOUT_MS).toBe(30_000);
+
+    // Nearby blind tap nudges collapse into the same repeat bucket
+    const sig1 = buildActionRepeatSignature("tap", { action: "tap", x: 889, y: 560 });
+    const sig2 = buildActionRepeatSignature("tap", { action: "tap", x: 878, y: 540 });
+    const sigFar = buildActionRepeatSignature("tap", { action: "tap", x: 320, y: 800 });
+    expect(sig1).toBe(sig2);
+    expect(sig1).not.toBe(sigFar);
+
+    // UiTreeCircuitBreaker cools down periodically and supports forced one-shot probe
+    const breaker = new UiTreeCircuitBreaker(2, 2);
+    breaker.shouldFetch("com.ss.android.ugc.aweme");
+    breaker.recordResult(0);
+    breaker.shouldFetch("com.ss.android.ugc.aweme");
+    breaker.recordResult(0);
+    expect(breaker.isSuspended()).toBe(true);
+    expect(breaker.shouldFetch("com.ss.android.ugc.aweme").fetch).toBe(false);
+    expect(breaker.shouldFetch("com.ss.android.ugc.aweme").fetch).toBe(false);
+    expect(breaker.shouldFetch("com.ss.android.ugc.aweme").fetch).toBe(true);
+    breaker.requestProbeOnce();
+    expect(breaker.shouldFetch("com.ss.android.ugc.aweme").fetch).toBe(true);
+
+    // Visual crosshair overlay renders cleanly
+    const basePng = await makePng(40, 80, 120);
+    const plainJpeg = await encodeScreenshotForVlm(basePng, 896, null);
+    const markedJpeg = await encodeScreenshotForVlm(basePng, 896, { nx: 880, ny: 520 });
+    expect(markedJpeg.length).toBeGreaterThan(0);
+    expect(markedJpeg).not.toBe(plainJpeg);
+
+    // PhoneAgentRunner records normalized coords in history and injects tap-miss guidance after 2 consecutive taps
+    const pngA = await makePng(30, 30, 30);
+    const pngB = await makePng(220, 220, 220);
+    let frameTurn = 0;
+    const fakeAdb = {
+      getScreenSize: async () => ({ width: 1080, height: 2400 }),
+      getCurrentApp: async () => "com.ss.android.ugc.aweme",
+      dumpUiHierarchyXml: async () => "",
+      tap: async () => {},
+      swipe: async () => {},
+    } as unknown as ADBController;
+    const prompts: string[] = [];
+    const runner = new PhoneAgentRunner(
+      fakeAdb,
+      "dev-tap-fb",
+      "刷视频互动",
+      "sk-test",
+      "http://127.0.0.1:1/v1",
+      "qwen-vl-max",
+      { ...DEFAULT_SAFETY_CONFIG, maxRepeatActions: 4, stepDelaySec: 0.05 },
+      () => {},
+      undefined,
+      undefined,
+      async () => ({ bytes: frameTurn++ % 2 === 0 ? pngA : pngB, source: "scrcpy" }),
+      false,
+    );
+    const replies = [
+      JSON.stringify({ thought: "第1次点评论", action: "tap", x: 880, y: 520 }),
+      JSON.stringify({ thought: "第2次点评论", action: "tap", x: 885, y: 650 }),
+      JSON.stringify({ thought: "改用上滑跳过", action: "swipe", x: 200, y: 800, x2: 220, y2: 400 }),
+      JSON.stringify({ thought: "完成", action: "finish", reason: "done" }),
+    ];
+    let idx = 0;
+    (
+      runner as unknown as {
+        client: { chat: { completions: { create: (body: Record<string, unknown>) => Promise<unknown> } } };
+      }
+    ).client = {
+      chat: {
+        completions: {
+          create: async (body: Record<string, unknown>) => {
+            const messages = body.messages as Array<{ content: unknown }>;
+            const userMsg = messages[1]?.content as Array<{ type: string; text?: string }>;
+            prompts.push(userMsg.find((p) => p.type === "text")?.text ?? "");
+            const content = replies[idx++] ?? replies[replies.length - 1]!;
+            return { choices: [{ message: { content } }] };
+          },
+        },
+      },
+    };
+    await runner.run();
+    expect(prompts[1]).toContain("【点击位置回显】");
+    expect(prompts[1]).toContain("norm=(880,520)");
+    expect(prompts[2]).toContain("【连续点击纠偏警告】");
+    expect(prompts[2]).toContain("(885, 650)");
+    expect(prompts[3]).not.toContain("【连续点击纠偏警告】");
+  });
+
+  test("VLM empty response triggers fast in-place retry, UI tree precedes captureFrame, and type honors clear", async () => {
+    const png = await sharp({
+      create: { width: 100, height: 200, channels: 3, background: { r: 30, g: 60, b: 90 } },
+    })
+      .png()
+      .toBuffer();
+    const order: string[] = [];
+    const inputCalls: Array<{ text: string; clear?: boolean }> = [];
+    const events: string[] = [];
+
+    const fakeAdb = {
+      getScreenSize: async () => ({ width: 1080, height: 2400 }),
+      getCurrentApp: async () => "com.xingin.xhs",
+      dumpUiHierarchyXml: async () => {
+        await Bun.sleep(20);
+        order.push("ui_tree");
+        return '<hierarchy rotation="0"><node index="0" text="htlabs" class="android.widget.EditText" clickable="true" focusable="true" bounds="[100,200][900,320]" /></hierarchy>';
+      },
+      inputText: async (_serial: string, text: string, opts?: { clear?: boolean }) => {
+        inputCalls.push({ text, clear: opts?.clear });
+      },
+    } as unknown as ADBController;
+
+    const runner = new PhoneAgentRunner(
+      fakeAdb,
+      "dev-sync-retry",
+      "修改昵称",
+      "sk-test",
+      "http://127.0.0.1:1/v1",
+      "qwen-vl-max",
+      { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.05 },
+      (ev) => {
+        if (ev.type === "error" || ev.type === "status") {
+          events.push(`${ev.type}:${ev.message ?? ""}`);
+        }
+      },
+      undefined,
+      undefined,
+      async () => {
+        order.push("capture");
+        return { bytes: png, source: "scrcpy" };
+      },
+      true,
+    );
+
+    const replies = [
+      "",
+      JSON.stringify({ thought: "清空并输入新昵称", action: "type", text: "周三的阳光", clear: true }),
+      JSON.stringify({ thought: "完成", action: "finish", reason: "done" }),
+    ];
+    let idx = 0;
+    const messageCounts: number[] = [];
+    (
+      runner as unknown as {
+        client: { chat: { completions: { create: (body: Record<string, unknown>) => Promise<unknown> } } };
+      }
+    ).client = {
+      chat: {
+        completions: {
+          create: async (body: Record<string, unknown>) => {
+            const messages = body.messages as Array<{ content: unknown }>;
+            messageCounts.push(messages.length);
+            const content = replies[idx++] ?? replies[replies.length - 1]!;
+            return { choices: [{ message: { content } }] };
+          },
+        },
+      },
+    };
+
+    await runner.run();
+    expect(order.slice(0, 2)).toEqual(["ui_tree", "capture"]);
+    expect(messageCounts[0]).toBe(2);
+    expect(messageCounts[1]).toBe(3);
+    expect(inputCalls).toEqual([{ text: "周三的阳光", clear: true }]);
+    expect(events.some((e) => e.startsWith("error:"))).toBe(false);
+    expect(events.some((e) => e.includes("就地快速重试"))).toBe(true);
   });
 });

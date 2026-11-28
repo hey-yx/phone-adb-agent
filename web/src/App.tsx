@@ -1,20 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isWirelessDeviceSerial } from "./api/client";
-import { CollectedPanel } from "./components/CollectedPanel";
 import { ConsolePanel } from "./components/ConsolePanel";
 import { DetailModal, type ModalState, type SavedTaskDraft } from "./components/DetailModal";
 import { DevicesPanel } from "./components/DevicesPanel";
 import { HardwareBay } from "./components/HardwareBay";
 import { HistoryPanel } from "./components/HistoryPanel";
+import { PersonasPanel } from "./components/PersonasPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellHeader } from "./components/ShellHeader";
+import { TemplatesPanel } from "./components/TemplatesPanel";
 import { ToastRegion } from "./components/ToastRegion";
-import { usePreferences } from "./hooks/usePreferences";
+import { DEFAULT_PROFILE_UPDATE_PREF, usePreferences } from "./hooks/usePreferences";
 import type {
   AgentEvent,
   AgentStateResponse,
   AndroidUserInfo,
+  AvatarProviderMeta,
   CollectedPostRecord,
+  CollectionTemplateRecord,
+  CommentLibraryRecord,
+  CommentMode,
   DeviceHistoryRecord,
   DeviceInfo,
   DeviceRunSummary,
@@ -22,6 +27,8 @@ import type {
   IpLogRecord,
   LoopMode,
   MdnsServiceInfo,
+  NicknameStyleMeta,
+  PersonaRecord,
   ProviderPreset,
   RunPerfSummary,
   SavedTaskRecord,
@@ -31,10 +38,11 @@ import type {
   TabId,
   TaskEventRecord,
   TaskRunRecord,
+  TemplatesSubTab,
   ToastItem,
 } from "./types";
 
-const TAB_ORDER: TabId[] = ["console", "devices", "settings", "history", "collected"];
+const TAB_ORDER: TabId[] = ["console", "devices", "settings", "templates", "personas", "history"];
 const SELECTED_SERIAL_KEY = "phone-adb-agent.selectedSerial.v1";
 const WIRELESS_ADDR_KEY = "phone-adb-agent.wirelessAddr.v1";
 const PAIR_ADDR_KEY = "phone-adb-agent.pairAddr.v1";
@@ -76,6 +84,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("console");
   const [tabEnterDir, setTabEnterDir] = useState<"next" | "prev" | undefined>(undefined);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
+  const [refreshingPresets, setRefreshingPresets] = useState(false);
   const { prefs, setPrefs, updatePref, selectProvider, resetSafetyDefaults, resolvedTheme } = usePreferences(presets);
 
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
@@ -91,6 +100,23 @@ export function App() {
 
   const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
   const [savedTasks, setSavedTasks] = useState<SavedTaskRecord[]>([]);
+  const [collectTemplates, setCollectTemplates] = useState<CollectionTemplateRecord[]>([]);
+  const [avatarProviders, setAvatarProviders] = useState<AvatarProviderMeta[]>([]);
+  const [nicknameStyles, setNicknameStyles] = useState<NicknameStyleMeta[]>([]);
+  const [personas, setPersonas] = useState<PersonaRecord[]>([]);
+  const [commentLibraries, setCommentLibraries] = useState<CommentLibraryRecord[]>([]);
+
+  const fieldLabelMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const tpl of collectTemplates) {
+      for (const f of tpl.fields) {
+        if (f.key && f.label && !map[f.key]) {
+          map[f.key] = f.label;
+        }
+      }
+    }
+    return map;
+  }, [collectTemplates]);
 
   // Agent runtime state
   const [running, setRunning] = useState(false);
@@ -105,6 +131,7 @@ export function App() {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [runsBySerial, setRunsBySerial] = useState<Record<string, DeviceRunSummary>>({});
   const lastEventCountRef = useRef(0);
+  const lastCollectedCountRef = useRef(0);
   const lastRunIdRef = useRef<number | null>(null);
   const pollEpochRef = useRef(0);
   const selectedSerialRef = useRef(selectedSerial);
@@ -126,7 +153,8 @@ export function App() {
   const [scanningMdns, setScanningMdns] = useState(false);
   const [mdnsError, setMdnsError] = useState("");
 
-  // History panel state
+  // Templates & History panel state
+  const [templatesSubTab, setTemplatesSubTab] = useState<TemplatesSubTab>("tasks");
   const [historySubTab, setHistorySubTab] = useState<HistorySubTab>("runs");
   const [historyAutoRefresh, setHistoryAutoRefresh] = useState(true);
   const [telemetrySerialFilter, setTelemetrySerialFilter] = useState("");
@@ -143,6 +171,8 @@ export function App() {
   // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [ipSyncVersion, setIpSyncVersion] = useState(0);
+  const [profilePulseSeq, setProfilePulseSeq] = useState(0);
+  const [appliedTemplateId, setAppliedTemplateId] = useState("");
   const toastIdRef = useRef(1);
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -178,46 +208,46 @@ export function App() {
     try {
       const data = await api<{ devices?: DeviceInfo[] }>("/api/devices");
       const devs = data.devices || [];
-      let disconnectNotice = "";
       setDevices((prevDevs) => (devicesEqual(prevDevs, devs) ? prevDevs : devs));
-      setSelectedSerialState((prev) => {
-        const onlineDevs = devs.filter((d) => d.state === "device");
-        if (!devs.length) {
-          if (prev) {
-            saveStorageString(SELECTED_SERIAL_KEY, "");
+
+      const prev = selectedSerialRef.current;
+      const onlineDevs = devs.filter((d) => d.state === "device");
+      let nextSerial = "";
+      let disconnectNotice = "";
+
+      if (!devs.length) {
+        if (prev) {
+          disconnectNotice = `设备 ${prev} 已断开连接`;
+        }
+      } else {
+        const target = prev || loadStorageString(SELECTED_SERIAL_KEY);
+        const exact = target ? devs.find((d) => d.serial === target) : undefined;
+        const alias = !exact && target ? devs.find((d) => d.alternate_serials?.includes(target)) : undefined;
+        if (exact && exact.state !== "disconnected") {
+          nextSerial = exact.serial;
+        } else if (alias && alias.state !== "disconnected") {
+          nextSerial = alias.serial;
+        } else {
+          const preferred =
+            onlineDevs.find((d) => !isWirelessDeviceSerial(d.serial)) ??
+            onlineDevs[0] ??
+            devs.find((d) => d.state !== "disconnected");
+          if (preferred) {
+            nextSerial = preferred.serial;
+            if (prev && prev !== preferred.serial) {
+              disconnectNotice = `设备 ${prev} 已离线或断开，已切换到 ${preferred.serial}`;
+            }
+          } else if (prev) {
             disconnectNotice = `设备 ${prev} 已断开连接`;
           }
-          return "";
         }
-        const target = prev || loadStorageString(SELECTED_SERIAL_KEY);
-        if (target) {
-          const exact = devs.find((d) => d.serial === target);
-          if (exact) {
-            if (exact.state !== "disconnected") return exact.serial;
-          } else {
-            const alias = devs.find((d) => d.alternate_serials?.includes(target));
-            if (alias && alias.state !== "disconnected") {
-              saveStorageString(SELECTED_SERIAL_KEY, alias.serial);
-              return alias.serial;
-            }
-          }
-        }
-        const preferred =
-          onlineDevs.find((d) => !isWirelessDeviceSerial(d.serial)) ??
-          onlineDevs[0] ??
-          devs.find((d) => d.state !== "disconnected");
-        if (!preferred) {
-          if (prev) {
-            saveStorageString(SELECTED_SERIAL_KEY, "");
-          }
-          return "";
-        }
-        if (prev && prev !== preferred.serial) {
-          disconnectNotice = `设备 ${prev} 已离线或断开，已切换到 ${preferred.serial}`;
-        }
-        saveStorageString(SELECTED_SERIAL_KEY, preferred.serial);
-        return preferred.serial;
-      });
+      }
+
+      if (nextSerial !== prev) {
+        selectedSerialRef.current = nextSerial;
+        setSelectedSerialState(nextSerial);
+      }
+      saveStorageString(SELECTED_SERIAL_KEY, nextSerial);
       if (disconnectNotice) {
         notify(disconnectNotice, "info");
       }
@@ -233,12 +263,52 @@ export function App() {
 
   const loadSavedTaskOptions = useCallback(async () => {
     try {
-      const res = await api<{ tasks?: SavedTaskRecord[] }>("/api/tasks/saved");
-      setSavedTasks(res.tasks || []);
+      const [tasksRes, collectRes, metaRes] = await Promise.all([
+        api<{ tasks?: SavedTaskRecord[] }>("/api/tasks/saved"),
+        api<{ templates?: CollectionTemplateRecord[] }>("/api/collect-templates"),
+        api<{ avatar_providers?: AvatarProviderMeta[]; nickname_styles?: NicknameStyleMeta[] }>(
+          "/api/profile-assets/meta",
+        ),
+      ]);
+      setSavedTasks(tasksRes.tasks || []);
+      setAvatarProviders(metaRes.avatar_providers || []);
+      setNicknameStyles(metaRes.nickname_styles || []);
+      const nextCollect = collectRes.templates || [];
+      setCollectTemplates(nextCollect);
+      setPrefs((prev) => {
+        if (!prev.collectTemplateId) return prev;
+        const stillExists = nextCollect.some((t) => String(t.id) === prev.collectTemplateId);
+        return stillExists ? prev : { ...prev, collectTemplateId: "" };
+      });
     } catch {
       // ignore
     }
-  }, []);
+  }, [setPrefs]);
+
+  const loadPersonasAndLibraries = useCallback(async () => {
+    try {
+      const [pRes, lRes] = await Promise.all([
+        api<{ personas?: PersonaRecord[] }>("/api/personas"),
+        api<{ libraries?: CommentLibraryRecord[] }>("/api/comment-libraries"),
+      ]);
+      const nextPersonas = pRes.personas || [];
+      const nextLibs = lRes.libraries || [];
+      setPersonas(nextPersonas);
+      setCommentLibraries(nextLibs);
+      setPrefs((prev) => {
+        const personaValid = !prev.personaId || nextPersonas.some((p) => String(p.id) === prev.personaId);
+        const libraryValid = !prev.libraryId || nextLibs.some((l) => String(l.id) === prev.libraryId);
+        if (personaValid && libraryValid) return prev;
+        return {
+          ...prev,
+          personaId: personaValid ? prev.personaId : "",
+          libraryId: libraryValid ? prev.libraryId : "",
+        };
+      });
+    } catch {
+      // ignore
+    }
+  }, [setPrefs]);
 
   const loadCollectedData = useCallback(async () => {
     try {
@@ -314,13 +384,13 @@ export function App() {
       if (tab === "devices") {
         void refreshDevices({ silent: true });
         void scanMdns();
-      } else if (tab === "collected") {
-        void loadCollectedData();
+      } else if (tab === "templates") {
+        void loadSavedTaskOptions();
       } else if (tab === "history") {
         void loadHistoryData();
       }
     },
-    [refreshDevices, scanMdns, loadCollectedData, loadHistoryData],
+    [refreshDevices, scanMdns, loadSavedTaskOptions, loadCollectedData, loadHistoryData],
   );
 
   const pollAgentState = useCallback(async () => {
@@ -395,12 +465,12 @@ export function App() {
         setCurrentStep((prev) => Math.max(prev, st.total_steps));
       }
       if (typeof st.collected_count === "number") {
-        setCollectedCount((prev) => {
-          if (st.collected_count !== prev && (st.collected_count ?? 0) > 0) {
-            void loadCollectedData();
-          }
-          return st.collected_count ?? 0;
-        });
+        const nextCollected = st.collected_count;
+        if (nextCollected !== lastCollectedCountRef.current && nextCollected > 0) {
+          void loadCollectedData();
+        }
+        lastCollectedCountRef.current = nextCollected;
+        setCollectedCount(nextCollected);
       }
 
       const incoming = st.events || [];
@@ -457,15 +527,35 @@ export function App() {
     }
   }, [notify, loadCollectedData]);
 
-  useEffect(() => {
-    void (async () => {
+  const loadPresets = useCallback(
+    async (opts?: { refresh?: boolean; notifyResult?: boolean }) => {
+      if (opts?.refresh) setRefreshingPresets(true);
       try {
-        const list = await api<ProviderPreset[]>("/api/presets");
+        const url = opts?.refresh ? "/api/presets?refresh=1" : "/api/presets";
+        const list = await api<ProviderPreset[]>(url);
         setPresets(list);
+        if (opts?.notifyResult) {
+          const localCount = list.filter((p) => p.source === "local_service").length;
+          const totalModels = list
+            .filter((p) => p.source === "local_service")
+            .reduce((acc, p) => acc + (p.models?.length ?? 0), 0);
+          if (localCount > 0) {
+            notify(`已探测到 ${localCount} 个本地模型服务，共 ${totalModels} 个可用视觉候选模型`, "success");
+          } else {
+            notify("未探测到本地运行中的视觉模型服务，当前显示云端预设", "info");
+          }
+        }
       } catch (err) {
         notify(`加载模型预设失败: ${(err as Error).message}`, "error");
+      } finally {
+        if (opts?.refresh) setRefreshingPresets(false);
       }
-    })();
+    },
+    [notify],
+  );
+
+  useEffect(() => {
+    void loadPresets();
 
     void (async () => {
       try {
@@ -477,6 +567,7 @@ export function App() {
     })();
 
     void loadSavedTaskOptions();
+    void loadPersonasAndLibraries();
     void loadCollectedData();
     void refreshDevices();
     void pollAgentState();
@@ -497,12 +588,13 @@ export function App() {
       clearInterval(devTimer);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [loadSavedTaskOptions, loadCollectedData, refreshDevices, pollAgentState, notify]);
+  }, [loadPresets, loadSavedTaskOptions, loadCollectedData, refreshDevices, pollAgentState]);
 
   useEffect(() => {
     pollEpochRef.current += 1;
     lastRunIdRef.current = null;
     lastEventCountRef.current = 0;
+    lastCollectedCountRef.current = 0;
     setRunning(false);
     setWaitingConfirm(false);
     setConfirmMessage("");
@@ -564,8 +656,50 @@ export function App() {
       vlm_max_side: Math.min(1920, Math.max(480, Math.round(Number(prefs.vlmMaxSide) || 896))),
       app_user_id: prefs.appUserId.trim() !== "" ? Number(prefs.appUserId) : null,
       reasoning_effort: prefs.reasoningEffort,
+      ...(prefs.collectTemplateId ? { collect_template_id: Number(prefs.collectTemplateId) } : {}),
+      ...(prefs.collectFields.length ? { collect_fields: prefs.collectFields } : {}),
+      ...(prefs.profileUpdate.enabled ? { profile_update: prefs.profileUpdate } : {}),
+      ...(prefs.personaId || prefs.libraryId || prefs.promoIntent.trim()
+        ? {
+            persona_id: prefs.personaId ? Number(prefs.personaId) : null,
+            library_id: prefs.commentMode === "ai_only" || !prefs.libraryId ? null : Number(prefs.libraryId),
+            comment_mode: prefs.commentMode,
+            promo_intent: prefs.promoIntent.trim(),
+          }
+        : {}),
     };
   };
+
+  const selectConsolePersona = useCallback(
+    (personaIdRaw: string) => {
+      if (!personaIdRaw) {
+        setPrefs((prev) => ({ ...prev, personaId: "" }));
+        return;
+      }
+      const persona = personas.find((p) => String(p.id) === personaIdRaw);
+      if (!persona) {
+        updatePref("personaId", personaIdRaw);
+        return;
+      }
+      const boundLib =
+        (persona.default_library_id
+          ? commentLibraries.find((l) => l.id === persona.default_library_id)
+          : undefined) ?? commentLibraries.find((l) => l.persona_id === persona.id);
+      setPrefs((prev) => {
+        const prevPersona = personas.find((p) => String(p.id) === prev.personaId);
+        const shouldReplaceIntent =
+          !prev.promoIntent.trim() || (prevPersona && prev.promoIntent.trim() === prevPersona.default_intent.trim());
+        return {
+          ...prev,
+          personaId: String(persona.id),
+          commentMode: persona.default_comment_mode,
+          libraryId: boundLib ? String(boundLib.id) : "",
+          promoIntent: shouldReplaceIntent ? persona.default_intent : prev.promoIntent,
+        };
+      });
+    },
+    [personas, commentLibraries, setPrefs, updatePref],
+  );
 
   const startAgent = async () => {
     if (!selectedSerial) {
@@ -584,6 +718,7 @@ export function App() {
       pollEpochRef.current += 1;
       lastRunIdRef.current = typeof started.run_id === "number" ? started.run_id : null;
       lastEventCountRef.current = 0;
+      lastCollectedCountRef.current = 0;
       setCurrentStep(0);
       setCurrentRound(1);
       setCollectedCount(0);
@@ -684,10 +819,19 @@ export function App() {
         target_rounds: Number(prefs.targetRounds || 10),
         round_delay_sec: Number(prefs.roundDelay || 2),
         rotate_ip_every: Number(prefs.rotateIpEvery || 0),
-        max_steps: Math.min(1000, Math.max(1, Math.round(Number(prefs.maxSteps) || 150))),
-        max_duration_sec: Math.min(86400, Math.max(0, Math.round(Number(prefs.maxDuration ?? 600)))),
+        max_steps: prefs.maxSteps.trim() !== "" ? Math.min(1000, Math.max(1, Math.round(Number(prefs.maxSteps) || 150))) : null,
+        max_duration_sec:
+          prefs.maxDuration.trim() !== "" ? Math.min(86400, Math.max(0, Math.round(Number(prefs.maxDuration) || 0))) : null,
         use_scrcpy: prefs.useScrcpy,
         use_ui_tree: prefs.useUiTree,
+        persona_id: prefs.personaId ? Number(prefs.personaId) : null,
+        library_id: prefs.libraryId ? Number(prefs.libraryId) : null,
+        comment_mode:
+          prefs.personaId || prefs.libraryId || prefs.promoIntent.trim() ? prefs.commentMode : null,
+        promo_intent: prefs.promoIntent.trim(),
+        collect_template_id: prefs.collectTemplateId ? Number(prefs.collectTemplateId) : null,
+        collect_fields: prefs.collectFields,
+        profile_update: prefs.profileUpdate.enabled ? prefs.profileUpdate : null,
       },
     });
   };
@@ -726,7 +870,20 @@ export function App() {
         t.use_scrcpy !== null && t.use_scrcpy !== undefined ? Boolean(t.use_scrcpy) : prev.useScrcpy,
       useUiTree:
         t.use_ui_tree !== null && t.use_ui_tree !== undefined ? Boolean(t.use_ui_tree) : prev.useUiTree,
+      personaId: t.persona_id ? String(t.persona_id) : "",
+      libraryId: t.library_id ? String(t.library_id) : "",
+      commentMode: (t.comment_mode as CommentMode | null) || prev.commentMode,
+      promoIntent: t.promo_intent ?? "",
+      collectTemplateId: t.collect_template_id ? String(t.collect_template_id) : "",
+      collectFields: Array.isArray(t.collect_fields) ? t.collect_fields : [],
+      profileUpdate: t.profile_update?.enabled
+        ? { ...DEFAULT_PROFILE_UPDATE_PREF, ...t.profile_update }
+        : { ...prev.profileUpdate, enabled: false },
     }));
+    if (t.profile_update?.enabled && (t.profile_update.update_avatar || t.profile_update.update_nickname)) {
+      setProfilePulseSeq((n) => n + 1);
+    }
+    setAppliedTemplateId(String(t.id));
     switchTab("console");
   };
 
@@ -756,6 +913,15 @@ export function App() {
       targetRounds: String(r.target_rounds || 10),
       roundDelay: typeof r.round_delay_sec === "number" ? String(r.round_delay_sec) : prev.roundDelay,
       rotateIpEvery: typeof r.rotate_ip_every === "number" ? String(r.rotate_ip_every) : prev.rotateIpEvery,
+      personaId: r.persona_id ? String(r.persona_id) : "",
+      libraryId: r.library_id ? String(r.library_id) : "",
+      commentMode:
+        r.comment_mode === "ai_only" || r.comment_mode === "library_only" || r.comment_mode === "hybrid"
+          ? r.comment_mode
+          : prev.commentMode,
+      promoIntent: r.promo_intent ?? "",
+      collectTemplateId: r.collect_template_id ? String(r.collect_template_id) : "",
+      collectFields: Array.isArray(r.collect_fields) ? r.collect_fields : [],
     }));
     switchTab("console");
   };
@@ -801,17 +967,10 @@ export function App() {
         activeTab={activeTab}
         onSwitchTab={switchTab}
         devices={devices}
-        collectedTotal={collectedPosts.length}
         selectedSerial={selectedSerial}
         onSelectDevice={selectDevice}
         onRefreshDevices={() => void refreshDevices()}
         refreshingDevices={refreshingDevices}
-        running={running}
-        waitingConfirm={waitingConfirm}
-        loopMode={currentLoopMode}
-        currentRound={currentRound}
-        targetRounds={currentTargetRounds}
-        currentStep={currentStep}
         runsBySerial={runsBySerial}
         themeMode={prefs.themeMode}
         resolvedTheme={resolvedTheme}
@@ -853,6 +1012,20 @@ export function App() {
             runsBySerial={runsBySerial}
             onSelectDevice={selectDevice}
             savedTasks={savedTasks}
+            collectTemplates={collectTemplates}
+            avatarProviders={avatarProviders}
+            nicknameStyles={nicknameStyles}
+            personas={personas}
+            libraries={commentLibraries}
+            onSelectPersona={selectConsolePersona}
+            onManageCollectTemplates={() => {
+              setTemplatesSubTab("collect");
+              switchTab("templates");
+            }}
+            onManageProfileAssets={() => {
+              setTemplatesSubTab("profile");
+              switchTab("templates");
+            }}
             running={running}
             waitingConfirm={waitingConfirm}
             confirmMessage={confirmMessage}
@@ -871,25 +1044,68 @@ export function App() {
             onSaveTemplate={saveTaskTemplate}
             onApplyTemplate={applySavedTask}
             onManageTemplates={() => {
-              setHistorySubTab("templates");
-              switchTab("history");
+              setTemplatesSubTab("tasks");
+              switchTab("templates");
             }}
             onOpenCollected={() => {
+              setTemplatesSubTab("collected");
               void loadCollectedData();
-              switchTab("collected");
+              switchTab("templates");
             }}
             onClearLogs={() => setEvents([])}
             onSwitchTab={switchTab}
             onFocusApiKey={focusApiKeySetting}
+            profilePulseSeq={profilePulseSeq}
+            appliedTemplateId={appliedTemplateId}
           />
 
-          <CollectedPanel
-            visible={activeTab === "collected"}
+          <TemplatesPanel
+            visible={activeTab === "templates"}
             enterDir={tabEnterDir}
+            subTab={templatesSubTab}
+            onChangeSubTab={setTemplatesSubTab}
+            savedTasks={savedTasks}
+            collectTemplates={collectTemplates}
             collectedPosts={collectedPosts}
-            onRefresh={loadCollectedData}
-            onOpenDetail={(post) => setModal({ kind: "collected", post })}
-            onDeletePost={async (id) => {
+            fieldLabelMap={fieldLabelMap}
+            avatarProviders={avatarProviders}
+            nicknameStyles={nicknameStyles}
+            personas={personas}
+            apiKey={prefs.apiKey}
+            baseUrl={prefs.baseUrl}
+            model={prefs.model}
+            onRefresh={loadSavedTaskOptions}
+            onSwitchTab={switchTab}
+            onCreateTaskTemplate={() =>
+              setModal({
+                kind: "create-template",
+                draft: {
+                  name: "",
+                  task: "",
+                  loop_mode: "once",
+                  target_rounds: 1,
+                  round_delay_sec: 2,
+                  rotate_ip_every: 0,
+                  max_steps: null,
+                  max_duration_sec: null,
+                  collect_template_id: null,
+                  collect_fields: [],
+                },
+              })
+            }
+            onApplyTemplate={applySavedTask}
+            onOpenTemplateDetail={(tpl) => setModal({ kind: "template", template: tpl, editing: false })}
+            onEditTemplate={(tpl) => setModal({ kind: "template", template: tpl, editing: true })}
+            onDeleteSavedTask={async (id) => {
+              try {
+                await api(`/api/tasks/saved/${id}`, { method: "DELETE" });
+                await loadSavedTaskOptions();
+              } catch (err) {
+                notify(`删除失败: ${(err as Error).message}`, "error");
+              }
+            }}
+            onOpenCollectedDetail={(post) => setModal({ kind: "collected", post })}
+            onDeleteCollectedPost={async (id) => {
               try {
                 await api(`/api/collected/${id}`, { method: "DELETE" });
                 await loadCollectedData();
@@ -897,7 +1113,7 @@ export function App() {
                 notify(`删除采集记录失败: ${(err as Error).message}`, "error");
               }
             }}
-            onClearAll={async () => {
+            onClearCollectedPosts={async () => {
               try {
                 await api("/api/collected", { method: "DELETE" });
                 await loadCollectedData();
@@ -905,7 +1121,7 @@ export function App() {
                 notify(`清空采集记录失败: ${(err as Error).message}`, "error");
               }
             }}
-            onSwitchTab={switchTab}
+            onNotify={notify}
           />
 
           <DevicesPanel
@@ -934,6 +1150,8 @@ export function App() {
             visible={activeTab === "settings"}
             enterDir={tabEnterDir}
             presets={presets}
+            refreshingPresets={refreshingPresets}
+            onRefreshPresets={() => void loadPresets({ refresh: true, notifyResult: true })}
             prefs={prefs}
             resolvedTheme={resolvedTheme}
             updatePref={updatePref}
@@ -945,13 +1163,36 @@ export function App() {
             onNotify={notify}
           />
 
+          <PersonasPanel
+            visible={activeTab === "personas"}
+            enterDir={tabEnterDir}
+            personas={personas}
+            libraries={commentLibraries}
+            activePersonaId={prefs.personaId}
+            activeLibraryId={prefs.libraryId}
+            onRefresh={loadPersonasAndLibraries}
+            onApplyPersona={(p) => {
+              selectConsolePersona(String(p.id));
+              notify(`已选用人物风格「${p.name}」`, "success");
+            }}
+            onApplyLibrary={(lib) => {
+              setPrefs((prev) => ({
+                ...prev,
+                libraryId: String(lib.id),
+                commentMode: prev.commentMode === "ai_only" ? "hybrid" : prev.commentMode,
+              }));
+              notify(`已在控制台选用内容库「${lib.name}」`, "success");
+            }}
+            onSwitchTab={switchTab}
+            onNotify={notify}
+          />
+
           <HistoryPanel
             visible={activeTab === "history"}
             enterDir={tabEnterDir}
             subTab={historySubTab}
             onChangeSubTab={setHistorySubTab}
             runs={historyRuns}
-            savedTasks={savedTasks}
             deviceHistory={deviceHistory}
             ipLogs={ipLogs}
             telemetrySummary={telemetrySummary}
@@ -966,17 +1207,7 @@ export function App() {
             }}
             onRefreshHistory={loadHistoryData}
             onSwitchTab={switchTab}
-            onApplyTemplate={applySavedTask}
             onReuseRun={reuseTaskRun}
-            onDeleteSavedTask={async (id) => {
-              try {
-                await api(`/api/tasks/saved/${id}`, { method: "DELETE" });
-                await loadSavedTaskOptions();
-                await loadHistoryData();
-              } catch (err) {
-                notify(`删除失败: ${(err as Error).message}`, "error");
-              }
-            }}
             onDeleteTaskRun={async (id) => {
               try {
                 await api(`/api/history/runs/${id}`, { method: "DELETE" });
@@ -1021,8 +1252,6 @@ export function App() {
               }
             }}
             onViewRunDetail={viewRunDetail}
-            onOpenTemplateDetail={(tpl) => setModal({ kind: "template", template: tpl, editing: false })}
-            onEditTemplate={(tpl) => setModal({ kind: "template", template: tpl, editing: true })}
             onOpenDeviceDetail={(d) => setModal({ kind: "device", device: d })}
             onOpenIpDetail={(l) => setModal({ kind: "ip", log: l })}
             onFillWirelessFromDevice={fillWirelessFromDevice}
@@ -1032,6 +1261,12 @@ export function App() {
 
       <DetailModal
         modal={modal}
+        personas={personas}
+        libraries={commentLibraries}
+        collectTemplates={collectTemplates}
+        avatarProviders={avatarProviders}
+        nicknameStyles={nicknameStyles}
+        fieldLabelMap={fieldLabelMap}
         onClose={() => setModal(null)}
         onApplyTemplate={applySavedTask}
         onCreateSavedTask={createSavedTask}

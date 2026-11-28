@@ -37,6 +37,16 @@ export function isMdnsAutoSerial(serial: string): boolean {
   );
 }
 
+export function isLoopbackBaseUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]" || host === "0.0.0.0";
+  } catch {
+    return false;
+  }
+}
+
 export const EVENT_LABELS: Record<string, string> = {
   status: "状态",
   step: "动作",
@@ -57,3 +67,14 @@ export const IP_ACTION_LABELS: Record<string, string> = {
   rotate_ok: "换 IP 成功",
   rotate_fail: "换 IP 失败",
 };
+
+export const COMMENT_MODE_LABELS: Record<string, string> = {
+  hybrid: "智能融合（风格+内容库）",
+  ai_only: "纯 AI 自由发挥（不用库）",
+  library_only: "严格使用内容库",
+};
+
+export function fmtCommentMode(mode: string | null | undefined): string {
+  if (!mode) return "未指定";
+  return COMMENT_MODE_LABELS[mode] || mode;
+}

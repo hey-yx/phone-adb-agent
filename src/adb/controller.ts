@@ -1,5 +1,8 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import sharp from "sharp";
+
+import { resolveAdbPath } from "../preflight";
 
 import {
   ADB_KEYBOARD_APK_URL,
@@ -267,6 +270,46 @@ interface FastUiDumperSession {
   idleTimer: ReturnType<typeof setTimeout> | null;
 }
 
+export interface RawScreencapFrame {
+  width: number;
+  height: number;
+  channels: 3 | 4;
+  pixels: Buffer;
+}
+
+/**
+ * Parses an uncompressed `adb exec-out screencap` RGBA/RGB buffer (12-byte Android <=10 or 16-byte Android 11+ header).
+ * Returns null when dimensions, pixel format, or byte length do not match so callers can fall back to `screencap -p`.
+ */
+export function parseRawScreencapFrame(bytes: Uint8Array): RawScreencapFrame | null {
+  if (bytes.length < 16) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(0, true);
+  const height = view.getUint32(4, true);
+  const format = view.getUint32(8, true);
+
+  if (width < 64 || width > 8192 || height < 64 || height > 8192) return null;
+  const channels: 3 | 4 | null = format === 1 || format === 2 ? 4 : format === 3 ? 3 : null;
+  if (!channels) return null;
+
+  const expected = width * height * channels;
+  let headerLen: number;
+  if (bytes.length === 16 + expected) {
+    headerLen = 16;
+  } else if (bytes.length === 12 + expected) {
+    headerLen = 12;
+  } else {
+    return null;
+  }
+
+  return {
+    width,
+    height,
+    channels,
+    pixels: Buffer.from(bytes.buffer, bytes.byteOffset + headerLen, expected),
+  };
+}
+
 const FAST_UI_DUMPER_JAR = resolve(import.meta.dir, "../android/ui-dumper.jar");
 const REMOTE_UI_DUMPER_JAR = "/data/local/tmp/ui-dumper.jar";
 const FAST_UI_DUMPER_IDLE_MS = 120_000;
@@ -282,9 +325,10 @@ export class ADBController {
   private readonly uiDumperStarting = new Map<string, Promise<FastUiDumperSession | null>>();
   private readonly uiDumperCooldownUntil = new Map<string, number>();
   private readonly pushedUiDumperSerials = new Set<string>();
+  private readonly rawScreencapUnsupported = new Set<string>();
 
   constructor(
-    private readonly adbPath = "adb",
+    private readonly adbPath = resolveAdbPath(),
     private readonly commandTimeoutMs = 15_000,
   ) {}
 
@@ -541,6 +585,7 @@ export class ADBController {
     this.screenAwakeCache.delete(addr);
     this.screenSizeCache.delete(addr);
     this.pushedUiDumperSerials.delete(addr);
+    this.rawScreencapUnsupported.delete(addr);
     if (isMdnsAutoSerial(addr)) {
       try {
         return (await this.runText(["disconnect", addr])).trim() || `已请求断开 ${addr}`;
@@ -566,6 +611,31 @@ export class ADBController {
   }
 
   async screenshotBytes(serial: string): Promise<Buffer> {
+    // Fast path for USB devices: pull raw uncompressed framebuffer instead of making phone CPU PNG-compress.
+    // Over Wi-Fi (~10MB raw vs ~1.5MB PNG), PNG compression is usually faster over the air, so stick to -p there.
+    if (!isWirelessSerial(serial) && !this.rawScreencapUnsupported.has(serial)) {
+      try {
+        const raw = await this.runRaw(["exec-out", "screencap"], serial);
+        const frame = parseRawScreencapFrame(raw);
+        if (frame) {
+          return await sharp(frame.pixels, {
+            raw: {
+              width: frame.width,
+              height: frame.height,
+              channels: frame.channels,
+            },
+          })
+            .jpeg({ quality: 90 })
+            .toBuffer();
+        }
+        if (raw.length > 0) {
+          this.rawScreencapUnsupported.add(serial);
+        }
+      } catch {
+        // fall through to standard `screencap -p`
+      }
+    }
+
     const bytes = await this.runRaw(["exec-out", "screencap", "-p"], serial);
     if (bytes.length < 100) {
       throw new ADBError("截屏返回数据为空，请检查手机是否已解锁并授权 USB 调试。");
@@ -1082,7 +1152,22 @@ export class ADBController {
     await this.runText(["shell", "ime", "set", prev], serial, 6000).catch(() => {});
   }
 
-  async inputText(serial: string, text: string): Promise<void> {
+  async clearInputText(serial: string): Promise<void> {
+    await this.runText(["shell", "input", "keyevent", "123"], serial, 3000).catch(() => {});
+    try {
+      await this.runText(["shell", "input", "keycombination", "113", "29"], serial, 3000);
+      await this.runText(["shell", "input", "keyevent", "67"], serial, 3000);
+    } catch {
+      const delKeys = Array.from({ length: 24 }, () => "67");
+      await this.runText(["shell", "input", "keyevent", ...delKeys], serial, 4000).catch(() => {});
+    }
+    await Bun.sleep(80);
+  }
+
+  async inputText(serial: string, text: string, opts?: { clear?: boolean }): Promise<void> {
+    if (opts?.clear) {
+      await this.clearInputText(serial);
+    }
     if (!text) return;
     const isAscii = [...text].every((c) => c.charCodeAt(0) < 128);
     if (isAscii) {
@@ -1355,5 +1440,100 @@ export class ADBController {
     throw new ADBError(
       "该机型系统限制非 Root 通过 ADB 开关飞行模式或移动数据；如需在任务中自动换 IP，建议让 Agent 直接下拉状态栏点击「飞行模式」图标。",
     );
+  }
+
+  /** Pushes a local avatar image into the Android gallery so it appears as the newest photo for the target user space. */
+  async pushAvatarToGallery(
+    serial: string,
+    localPath: string,
+    userId?: number | null,
+  ): Promise<{ remotePath: string }> {
+    const filename = `avatar_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.jpg`;
+    const candidateDirs =
+      typeof userId === "number" && Number.isInteger(userId) && userId > 0
+        ? [`/storage/emulated/${userId}/DCIM/Camera`, "/sdcard/DCIM/Camera"]
+        : ["/sdcard/DCIM/Camera"];
+
+    let pushedRemotePath = "";
+    let lastError: unknown = null;
+    for (const dir of candidateDirs) {
+      const remotePath = `${dir}/${filename}`;
+      try {
+        await this.runText(["shell", "mkdir", "-p", dir], serial, 5000);
+        await this.runText(["push", localPath, remotePath], serial, 12000);
+        await this.runText(["shell", "touch", remotePath], serial, 4000).catch(() => {});
+        pushedRemotePath = remotePath;
+        break;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    if (!pushedRemotePath) {
+      throw new ADBError(
+        `推送头像到手机相册失败: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+      );
+    }
+
+    // Best-effort MediaStore refresh across Android versions and multi-user spaces
+    const scanBroadcastArgs =
+      typeof userId === "number" && Number.isInteger(userId) && userId > 0
+        ? [
+            "shell",
+            "am",
+            "broadcast",
+            "--user",
+            String(userId),
+            "-a",
+            "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d",
+            `file://${pushedRemotePath}`,
+          ]
+        : [
+            "shell",
+            "am",
+            "broadcast",
+            "-a",
+            "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d",
+            `file://${pushedRemotePath}`,
+          ];
+    await this.runText(scanBroadcastArgs, serial, 5000).catch(() => {});
+    await this.runText(
+      ["shell", "content", "call", "--uri", "content://media/external/file", "--method", "scan_file", "--arg", pushedRemotePath],
+      serial,
+      5000,
+    ).catch(() => {});
+
+    return { remotePath: pushedRemotePath };
+  }
+
+  /** Removes a temporary pushed avatar from the Android gallery and triggers a best-effort MediaStore rescan. */
+  async removeAvatarFromGallery(serial: string, remotePath: string, userId?: number | null): Promise<void> {
+    if (!remotePath.trim()) return;
+    await this.runText(["shell", "rm", "-f", remotePath], serial, 5000).catch(() => {});
+    const scanArgs =
+      typeof userId === "number" && Number.isInteger(userId) && userId > 0
+        ? [
+            "shell",
+            "am",
+            "broadcast",
+            "--user",
+            String(userId),
+            "-a",
+            "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d",
+            `file://${remotePath}`,
+          ]
+        : [
+            "shell",
+            "am",
+            "broadcast",
+            "-a",
+            "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d",
+            `file://${remotePath}`,
+          ];
+    await this.runText(scanArgs, serial, 4000).catch(() => {});
   }
 }

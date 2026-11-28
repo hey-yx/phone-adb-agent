@@ -1,10 +1,44 @@
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import OpenAI from "openai";
+import sharp from "sharp";
 
 import type { ADBController } from "./adb";
-import { type AgentEvent, type LoopConfig, PhoneAgentRunner, type ReasoningEffortLevel } from "./agent";
+import {
+  type AgentEvent,
+  type CollectFieldSpec,
+  type LoopConfig,
+  normalizeCollectFieldSpecs,
+  PhoneAgentRunner,
+  type ReasoningEffortLevel,
+} from "./agent";
 import type { AppDatabase } from "./db";
+import { type AgentPersonaRuntimeConfig, type CommentMode, normalizeCommentMode } from "./personas";
+import {
+  buildProfileUpdatePromptSuffix,
+  fetchAvatarBuffer,
+  fetchNicknameFromCustomApi,
+  generateNicknames,
+  normalizeAvatarJpeg,
+  normalizeProfileUpdateConfig,
+  type ProfileUpdateConfig,
+  resolveAvatarFilePath,
+  writeAvatarFile,
+} from "./profile-assets";
 import type { ScrcpyStreamManager } from "./scrcpy-stream";
 import { extractOpenAiMessageText, resolveModelCredentials } from "./utils";
+
+let cachedTestPngDataUrl: string | null = null;
+async function getTestPngDataUrl(): Promise<string> {
+  if (!cachedTestPngDataUrl) {
+    const buf = await sharp({
+      create: { width: 32, height: 32, channels: 3, background: { r: 24, g: 24, b: 28 } },
+    })
+      .png()
+      .toBuffer();
+    cachedTestPngDataUrl = `data:image/png;base64,${buf.toString("base64")}`;
+  }
+  return cachedTestPngDataUrl;
+}
 
 export interface RuntimeState {
   runner: PhoneAgentRunner | null;
@@ -58,6 +92,27 @@ export interface StartAgentInput {
   vlm_max_side?: number;
   app_user_id?: number | null;
   reasoning_effort?: ReasoningEffortLevel;
+  persona_id?: number | null;
+  library_id?: number | null;
+  comment_mode?: CommentMode | "";
+  promo_intent?: string;
+  collect_template_id?: number | null;
+  collect_fields?: Array<CollectFieldSpec | string>;
+  profile_update?: {
+    enabled: boolean;
+    update_avatar?: boolean;
+    update_nickname?: boolean;
+    avatar_mode?: "pool" | "api";
+    avatar_provider?: string;
+    avatar_custom_url?: string;
+    avatar_custom_json_path?: string;
+    avatar_group?: string;
+    nickname_mode?: "pool" | "generate" | "custom_api";
+    nickname_style?: string;
+    nickname_custom_url?: string;
+    nickname_custom_json_path?: string;
+    cleanup_avatar?: boolean;
+  } | null;
 }
 
 export class VlmConcurrencyLimiter {
@@ -270,6 +325,197 @@ export class AgentManager {
         rotateIpEvery: body.rotate_ip_every ?? 0,
       };
 
+      const rawPersonaId =
+        typeof body.persona_id === "number" && Number.isInteger(body.persona_id) && body.persona_id > 0
+          ? body.persona_id
+          : null;
+      const persona = rawPersonaId !== null ? this.db.getPersona(rawPersonaId) : null;
+      if (rawPersonaId !== null && !persona) {
+        return { ok: false, status: 400, detail: `未找到指定的人物风格 (#${rawPersonaId})，请重新选择。` };
+      }
+
+      const rawLibraryId =
+        typeof body.library_id === "number" && Number.isInteger(body.library_id) && body.library_id > 0
+          ? body.library_id
+          : null;
+      let library = rawLibraryId !== null ? this.db.getCommentLibrary(rawLibraryId) : null;
+      if (rawLibraryId !== null && !library) {
+        return { ok: false, status: 400, detail: `未找到指定的评论内容库 (#${rawLibraryId})，请重新选择。` };
+      }
+
+      const promoIntent = (body.promo_intent ?? "").trim();
+      const hasPersonaFeatures = Boolean(persona || library || promoIntent || body.comment_mode);
+      const effectiveMode: CommentMode | "" = hasPersonaFeatures
+        ? normalizeCommentMode(body.comment_mode, persona?.default_comment_mode ?? (library ? "hybrid" : "ai_only"))
+        : "";
+
+      if (!library && persona && effectiveMode !== "ai_only") {
+        if (persona.default_library_id) {
+          library = this.db.getCommentLibrary(persona.default_library_id);
+        }
+        if (!library) {
+          const bound = this.db.listCommentLibraries().find((l) => l.persona_id === persona.id);
+          if (bound) library = bound;
+        }
+      }
+
+      if (effectiveMode === "library_only") {
+        if (!library) {
+          return { ok: false, status: 400, detail: "「严格使用内容库」模式必须先选择一个评论内容库。" };
+        }
+        const enabledItems = this.db.listCommentItems(library.id, true);
+        if (enabledItems.length === 0) {
+          return {
+            ok: false,
+            status: 400,
+            detail: `评论内容库「${library.name}」中没有已启用的评论条目，请先添加或启用文案。`,
+          };
+        }
+      }
+
+      const personaConfig: AgentPersonaRuntimeConfig | undefined = hasPersonaFeatures
+        ? {
+            persona,
+            libraryId: library?.id ?? null,
+            libraryName: library?.name ?? "",
+            commentMode: effectiveMode as CommentMode,
+            promoIntent,
+            getLibraryItems: () => (library ? this.db.listCommentItems(library.id, true) : []),
+            onUseLibraryItem: (itemId) => {
+              this.db.markCommentItemUsed(itemId);
+            },
+          }
+        : undefined;
+
+      const rawCollectTplId =
+        typeof body.collect_template_id === "number" &&
+        Number.isInteger(body.collect_template_id) &&
+        body.collect_template_id > 0
+          ? body.collect_template_id
+          : null;
+      const collectTemplate = rawCollectTplId !== null ? this.db.getCollectionTemplate(rawCollectTplId) : null;
+      if (rawCollectTplId !== null && !collectTemplate) {
+        return { ok: false, status: 400, detail: `未找到指定的采集字段模板 (#${rawCollectTplId})，请重新选择。` };
+      }
+
+      const inlineCollectSpecs = normalizeCollectFieldSpecs(body.collect_fields);
+      const collectFieldSpecs = inlineCollectSpecs.length
+        ? inlineCollectSpecs
+        : (collectTemplate?.fields ?? []);
+
+      const profileUpdate: ProfileUpdateConfig | null = normalizeProfileUpdateConfig(body.profile_update);
+      let pickedAvatarId: number | null = null;
+      let pickedNicknameId: number | null = null;
+      let targetNickname = "";
+      let remoteAvatarPath = "";
+      let avatarLabel = "";
+
+      if (profileUpdate?.enabled) {
+        if (profileUpdate.update_avatar) {
+          let rawAvatarBuf: Buffer | null = null;
+          let avatarSource = "";
+
+          if (profileUpdate.avatar_mode === "pool") {
+            const pooled = this.db.pickNextProfileAvatar(profileUpdate.avatar_group);
+            if (pooled) {
+              const existingPath = resolveAvatarFilePath(pooled.filename);
+              if (existingPath && existsSync(existingPath)) {
+                rawAvatarBuf = readFileSync(existingPath);
+                pickedAvatarId = pooled.id;
+                avatarSource = pooled.source;
+                avatarLabel = pooled.label || pooled.filename;
+              }
+            }
+          }
+
+          if (!rawAvatarBuf) {
+            const seed = `${profileUpdate.avatar_provider}-${serial}-${Date.now()}`;
+            const fetched = await fetchAvatarBuffer(profileUpdate.avatar_provider, {
+              seed,
+              customUrl: profileUpdate.avatar_custom_url,
+              customJsonPath: profileUpdate.avatar_custom_json_path,
+            });
+            rawAvatarBuf = fetched.buffer;
+            avatarSource = fetched.usedFallback ? `${profileUpdate.avatar_provider}:fallback` : profileUpdate.avatar_provider;
+            avatarLabel = `${profileUpdate.avatar_provider} (${fetched.seed.slice(0, 12)})`;
+            if (profileUpdate.avatar_mode === "pool") {
+              const savedBuf = await normalizeAvatarJpeg(rawAvatarBuf, { jitter: false });
+              const poolFilename = `av_auto_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.jpg`;
+              writeAvatarFile(poolFilename, savedBuf);
+              const createdAvatar = this.db.createProfileAvatar({
+                filename: poolFilename,
+                source: avatarSource,
+                group_name: profileUpdate.avatar_group ?? "",
+                label: avatarLabel,
+              });
+              pickedAvatarId = createdAvatar.id;
+            }
+          }
+
+          const jitteredBuf = await normalizeAvatarJpeg(rawAvatarBuf, { jitter: true });
+          const tmpFilename = `tmp_push_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.jpg`;
+          const tmpLocalPath = writeAvatarFile(tmpFilename, jitteredBuf);
+          try {
+            const pushed = await this.adb.pushAvatarToGallery(serial, tmpLocalPath, body.app_user_id);
+            remoteAvatarPath = pushed.remotePath;
+          } catch (err) {
+            return {
+              ok: false,
+              status: 400,
+              detail: err instanceof Error ? err.message : String(err),
+            };
+          } finally {
+            try {
+              unlinkSync(tmpLocalPath);
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        if (profileUpdate.update_nickname) {
+          if (profileUpdate.nickname_mode === "pool") {
+            const pooledNick = this.db.pickNextProfileNickname(profileUpdate.nickname_style);
+            if (pooledNick) {
+              targetNickname = pooledNick.nickname;
+              pickedNicknameId = pooledNick.id;
+            } else {
+              const existingSet = new Set(this.db.listProfileNicknames().map((n) => n.nickname));
+              const generated = generateNicknames(profileUpdate.nickname_style, 1, existingSet);
+              if (generated[0]) {
+                const inserted = this.db.createProfileNicknamesBulk([
+                  { nickname: generated[0].nickname, style: generated[0].style, source: "auto" },
+                ]);
+                targetNickname = generated[0].nickname;
+                pickedNicknameId = inserted.items[0]?.id ?? null;
+              }
+            }
+          } else if (profileUpdate.nickname_mode === "custom_api") {
+            try {
+              targetNickname = await fetchNicknameFromCustomApi(
+                profileUpdate.nickname_custom_url ?? "",
+                profileUpdate.nickname_custom_json_path,
+              );
+            } catch {
+              const generated = generateNicknames(profileUpdate.nickname_style, 1);
+              targetNickname = generated[0]?.nickname ?? "";
+            }
+          } else {
+            const existingSet = new Set(this.db.listProfileNicknames().map((n) => n.nickname));
+            const generated = generateNicknames(profileUpdate.nickname_style, 1, existingSet);
+            targetNickname = generated[0]?.nickname ?? "";
+          }
+        }
+      }
+
+      const profileSuffix = profileUpdate?.enabled
+        ? buildProfileUpdatePromptSuffix({
+            targetNickname: targetNickname || undefined,
+            avatarPushed: Boolean(remoteAvatarPath),
+          })
+        : "";
+      const effectiveTask = profileSuffix ? `${task}\n\n${profileSuffix}` : task;
+
       const runId = this.db.createTaskRun({
         serial,
         task,
@@ -277,6 +523,14 @@ export class AgentManager {
         base_url: creds.baseUrl,
         loop_mode: loopMode,
         target_rounds: targetRounds,
+        persona_id: persona?.id ?? null,
+        persona_name: persona?.name ?? "",
+        library_id: library?.id ?? null,
+        comment_mode: effectiveMode,
+        promo_intent: promoIntent || persona?.default_intent || "",
+        collect_template_id: collectTemplate?.id ?? null,
+        collect_template_name: collectTemplate?.name ?? "",
+        collect_fields: collectFieldSpecs,
       });
 
       const state = this.getOrCreateState(serial);
@@ -295,13 +549,26 @@ export class AgentManager {
       state.collected_count = 0;
       this.lastActiveSerial = serial;
 
+      if (profileUpdate?.enabled && (remoteAvatarPath || targetNickname)) {
+        const parts: string[] = [];
+        if (remoteAvatarPath) parts.push(`已推送头像至相册 (${avatarLabel || "已就绪"})`);
+        if (targetNickname) parts.push(`目标昵称「${targetNickname}」`);
+        this.pushEventFor(state, {
+          type: "status",
+          step: 0,
+          round: 1,
+          total_rounds: targetRounds,
+          message: `资料更新就绪：${parts.join("；")}`,
+        });
+      }
+
       const useScrcpy = body.use_scrcpy ?? true;
       const useUiTree = body.use_ui_tree ?? true;
 
       const runner = new PhoneAgentRunner(
         this.adb,
         serial,
-        task,
+        effectiveTask,
         creds.apiKey,
         creds.baseUrl,
         creds.model,
@@ -326,9 +593,18 @@ export class AgentManager {
           vlmMaxSide: body.vlm_max_side,
           preferredAppUser: body.app_user_id ?? null,
           reasoningEffort: body.reasoning_effort ?? "",
-          onCollect: (payload) => {
-            this.db.saveCollectedPost({ run_id: runId, serial, payload });
-            state.collected_count += 1;
+          personaConfig,
+          collectFieldSpecs,
+          onCollect: (payload, meta) => {
+            const saved = this.db.upsertCollectedPost({
+              run_id: runId,
+              serial,
+              payload,
+              previousPayload: meta.previousPayload,
+            });
+            if (saved.inserted) {
+              state.collected_count += 1;
+            }
           },
           scheduleVlmCall: (fn, signal) => this.vlmLimiter.run(fn, signal),
         },
@@ -364,6 +640,17 @@ export class AgentManager {
               status: "interrupted",
               ended: true,
             });
+          }
+          if (state.completed_rounds > 0) {
+            if (pickedAvatarId !== null) {
+              this.db.markProfileAvatarUsed(pickedAvatarId, serial);
+            }
+            if (pickedNicknameId !== null) {
+              this.db.markProfileNicknameUsed(pickedNicknameId, serial);
+            }
+          }
+          if (remoteAvatarPath && profileUpdate?.cleanup_avatar !== false) {
+            void this.adb.removeAvatarFromGallery(serial, remoteAvatarPath, body.app_user_id).catch(() => {});
           }
           if (this.cleanupPendingBySerial.get(serial) === runPromise) {
             this.cleanupPendingBySerial.delete(serial);
@@ -464,26 +751,54 @@ export class AgentManager {
       return { ok: false as const, detail: creds.detail };
     }
     const t0 = Date.now();
+    const client = new OpenAI({
+      apiKey: creds.apiKey,
+      baseURL: creds.baseUrl,
+      timeout: 15_000,
+      maxRetries: 0,
+    });
     try {
-      const client = new OpenAI({
-        apiKey: creds.apiKey,
-        baseURL: creds.baseUrl,
-        timeout: 15_000,
-      });
+      const pngUrl = await getTestPngDataUrl();
       const resp = await client.chat.completions.create({
         model: creds.model,
         max_tokens: 16,
-        messages: [{ role: "user", content: "Reply OK" }],
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Reply OK" },
+              { type: "image_url", image_url: { url: pngUrl } },
+            ],
+          },
+        ],
       });
       const reply = extractOpenAiMessageText(resp.choices[0]?.message?.content, " ").trim();
       return {
         ok: true as const,
+        vision_ok: true,
         model: creds.model,
         latency_ms: Date.now() - t0,
         reply: reply.slice(0, 80),
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const status = typeof err === "object" && err && "status" in err ? Number((err as { status?: unknown }).status) : 0;
+      // Distinguish "text-only model rejects image_url" from broken endpoint/credentials.
+      if (status === 400 || status === 422 || /image|vision|multimodal|content/i.test(msg)) {
+        try {
+          await client.chat.completions.create({
+            model: creds.model,
+            max_tokens: 8,
+            messages: [{ role: "user", content: "Reply OK" }],
+          });
+          return {
+            ok: false as const,
+            detail: `接口可连通，但当前模型不支持图片输入（请改用视觉模型）: ${msg}`,
+          };
+        } catch {
+          // fall through to original error
+        }
+      }
       return { ok: false as const, detail: `模型连通测试失败: ${msg}` };
     }
   }

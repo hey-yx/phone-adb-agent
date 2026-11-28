@@ -26,12 +26,17 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .eslintcache
 .cache
 *.tsbuildinfo
+docs/.vitepress/cache
 
 # IntelliJ based IDEs
 .idea
 
 # local SQLite data
 data/
+
+# custom local business seed
+seed.json
+data/seed.json
 
 # Finder (MacOS) folder config
 .DS_Store

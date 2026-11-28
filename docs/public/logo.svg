@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b63f6" />
+      <stop offset="52%" stop-color="#0052d9" />
+      <stop offset="100%" stop-color="#002a7c" />
+    </linearGradient>
+    <linearGradient id="screenGrad" x1="88" y1="62" x2="168" y2="194" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141e30" />
+      <stop offset="100%" stop-color="#0b111c" />
+    </linearGradient>
+    <radialGradient id="pulseGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#78a9ff" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#4589ff" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Deep-blue Carbon architectural tile -->
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="url(#bgGrad)" />
+  <rect x="9.5" y="9.5" width="237" height="237" rx="42.5" stroke="#ffffff" stroke-opacity="0.16" stroke-width="3" />
+
+  <!-- Subtle blueprint grid lines -->
+  <g stroke="#ffffff" stroke-opacity="0.08" stroke-width="1">
+    <line x1="64" y1="24" x2="64" y2="232" />
+    <line x1="128" y1="24" x2="128" y2="232" />
+    <line x1="192" y1="24" x2="192" y2="232" />
+    <line x1="24" y1="64" x2="232" y2="64" />
+    <line x1="24" y1="128" x2="232" y2="128" />
+    <line x1="24" y1="192" x2="232" y2="192" />
+  </g>
+
+  <!-- Subtle dual-device / telemetry layer accent behind primary chassis -->
+  <rect x="88" y="42" width="96" height="162" rx="14" stroke="#78a9ff" stroke-opacity="0.28" stroke-width="2.5" />
+
+  <!-- Primary geometric smartphone chassis -->
+  <rect x="74" y="50" width="108" height="162" rx="14" fill="#ffffff" />
+  <rect x="82" y="62" width="92" height="134" rx="7" fill="url(#screenGrad)" />
+
+  <!-- Top speaker slot & bottom gesture bar -->
+  <rect x="114" y="54.5" width="28" height="3.5" rx="1.75" fill="#003cab" fill-opacity="0.32" />
+  <rect x="110" y="202" width="36" height="4" rx="2" fill="#003cab" fill-opacity="0.28" />
+
+  <!-- VLM ambient glow on screen -->
+  <circle cx="128" cy="129" r="34" fill="url(#pulseGlow)" />
+
+  <!-- 4 corner L-shaped VLM vision scan brackets -->
+  <g stroke="#78a9ff" stroke-width="4" stroke-linecap="square" stroke-linejoin="miter">
+    <path d="M94 90 V76 H108" />
+    <path d="M148 76 H162 V90" />
+    <path d="M94 168 V182 H108" />
+    <path d="M148 182 H162 V168" />
+  </g>
+
+  <!-- Concentric touch-pulse ring & precision crosshair -->
+  <circle cx="128" cy="129" r="22" stroke="#4589ff" stroke-opacity="0.55" stroke-width="2" />
+  <circle cx="128" cy="129" r="13" stroke="#78a9ff" stroke-width="2.5" />
+  <g stroke="#78a9ff" stroke-opacity="0.85" stroke-width="2" stroke-linecap="square">
+    <line x1="128" y1="101" x2="128" y2="108" />
+    <line x1="128" y1="150" x2="128" y2="157" />
+    <line x1="100" y1="129" x2="107" y2="129" />
+    <line x1="149" y1="129" x2="156" y2="129" />
+  </g>
+
+  <!-- Precision tap core dot -->
+  <circle cx="128" cy="129" r="5.5" fill="#ffffff" />
+
+  <!-- Subtle ADB telemetry chevrons on outer flanks -->
+  <g stroke="#78a9ff" stroke-opacity="0.65" stroke-width="3.5" stroke-linecap="square" stroke-linejoin="miter">
+    <path d="M54 114 L42 128 L54 142" />
+    <path d="M202 114 L214 128 L202 142" />
+  </g>
+</svg>

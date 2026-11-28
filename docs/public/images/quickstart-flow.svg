@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
+  <rect width="960" height="300" rx="8" fill="#ffffff" stroke="#dddddd" stroke-width="1.5"/>
+  <text x="32" y="38" font-size="18" font-weight="700" fill="#161616">Phone ADB Agent · 3 分钟上手全景图</text>
+  <text x="32" y="60" font-size="13" fill="#525866">按以下 3 步完成配置，即可让 AI 看懂手机屏幕并自动执行操作</text>
+
+  <!-- Step 1 -->
+  <rect x="32" y="84" width="276" height="184" rx="6" fill="#fafbfd" stroke="#dddddd" stroke-width="1.5"/>
+  <circle cx="62" cy="116" r="14" fill="#0052d9"/>
+  <text x="62" y="121" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+  <text x="86" y="121" font-size="15" font-weight="700" fill="#161616">连接你的手机</text>
+  <rect x="52" y="142" width="236" height="106" rx="4" fill="#f4f4f4" stroke="#e8e8e8"/>
+  <text x="66" y="166" font-size="12.5" font-weight="600" fill="#161616">USB 数据线（推荐）或无线调试</text>
+  <text x="66" y="190" font-size="12" fill="#525866">• 开启手机「开发者选项 → USB 调试」</text>
+  <text x="66" y="210" font-size="12" fill="#525866">• 或同一 Wi-Fi 下扫描局域网设备</text>
+  <text x="66" y="232" font-size="12" font-weight="600" fill="#0052d9">→ 左侧「手机画面」出现实时屏幕</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="312" y1="176" x2="338" y2="176" stroke="#0052d9" stroke-width="2.5"/>
+  <polygon points="338,170 348,176 338,182" fill="#0052d9"/>
+
+  <!-- Step 2 -->
+  <rect x="352" y="84" width="276" height="184" rx="6" fill="#fafbfd" stroke="#dddddd" stroke-width="1.5"/>
+  <circle cx="382" cy="116" r="14" fill="#0052d9"/>
+  <text x="382" y="121" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+  <text x="406" y="121" font-size="15" font-weight="700" fill="#161616">配置 AI 视觉模型</text>
+  <rect x="372" y="142" width="236" height="106" rx="4" fill="#f4f4f4" stroke="#e8e8e8"/>
+  <text x="386" y="166" font-size="12.5" font-weight="600" fill="#161616">云端 API 或本地 Ollama / LM Studio</text>
+  <text x="386" y="190" font-size="12" fill="#525866">• 进入「模型设置」选择服务商</text>
+  <text x="386" y="210" font-size="12" fill="#525866">• 填入 API Key（本地服务可留空）</text>
+  <text x="386" y="232" font-size="12" font-weight="600" fill="#006c45">→ 点「测试连接」提示绿色正常</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="632" y1="176" x2="658" y2="176" stroke="#0052d9" stroke-width="2.5"/>
+  <polygon points="658,170 668,176 658,182" fill="#0052d9"/>
+
+  <!-- Step 3 -->
+  <rect x="672" y="84" width="256" height="184" rx="6" fill="#f2f3ff" stroke="#0052d9" stroke-width="1.5"/>
+  <circle cx="702" cy="116" r="14" fill="#0052d9"/>
+  <text x="702" y="121" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+  <text x="726" y="121" font-size="15" font-weight="700" fill="#161616">输入目标，开始执行</text>
+  <rect x="692" y="142" width="216" height="106" rx="4" fill="#ffffff" stroke="#c8d6f5"/>
+  <text x="706" y="166" font-size="12.5" font-weight="600" fill="#161616">用大白话告诉 AI 要做什么</text>
+  <text x="706" y="190" font-size="12" fill="#525866">• 点示例指令或自己写目标</text>
+  <text x="706" y="210" font-size="12" fill="#525866">• 按需展开循环 / 人设 / 采集</text>
+  <text x="706" y="232" font-size="12" font-weight="600" fill="#0052d9">→ 点击「开始执行」实时看轨迹</text>
+</svg>

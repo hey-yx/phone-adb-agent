@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
+  <rect width="960" height="300" rx="8" fill="#ffffff" stroke="#dddddd" stroke-width="1.5"/>
+  <text x="32" y="38" font-size="18" font-weight="700" fill="#161616">高风险敏感操作拦截与安全护栏机制</text>
+  <text x="32" y="60" font-size="13" fill="#525866">防止 AI 误付款、误删数据或在不通屏幕死循环，支持随时点击「允许继续」或「取消并中断」</text>
+
+  <!-- Step 1 -->
+  <rect x="36" y="92" width="210" height="156" rx="6" fill="#fafbfd" stroke="#dddddd" stroke-width="1.5"/>
+  <text x="141" y="122" font-size="14" font-weight="700" fill="#161616" text-anchor="middle">AI 计划下一步动作</text>
+  <text x="141" y="148" font-size="12" fill="#525866" text-anchor="middle">安全监测器实时检查：</text>
+  <text x="141" y="172" font-size="12" fill="#161616" text-anchor="middle">• 是否触发最大步数 / 超时</text>
+  <text x="141" y="194" font-size="12" fill="#161616" text-anchor="middle">• 是否连续同屏卡死</text>
+  <text x="141" y="216" font-size="12" fill="#161616" text-anchor="middle">• 是否涉及高风险操作</text>
+
+  <line x1="246" y1="170" x2="288" y2="170" stroke="#0052d9" stroke-width="2"/>
+  <polygon points="288,164 298,170 288,176" fill="#0052d9"/>
+
+  <!-- Decision -->
+  <rect x="300" y="114" width="184" height="112" rx="6" fill="#fff1e9" stroke="#954500" stroke-width="1.5"/>
+  <text x="392" y="144" font-size="14" font-weight="700" fill="#954500" text-anchor="middle">语义风险识别</text>
+  <text x="392" y="168" font-size="12" fill="#161616" text-anchor="middle">支付 / 转账 / 删除 / 卸载</text>
+  <text x="392" y="188" font-size="12" fill="#161616" text-anchor="middle">输入密码 / 短信验证码</text>
+  <text x="392" y="210" font-size="11.5" fill="#006c45" text-anchor="middle">（自动豁免搜索框清空等误报）</text>
+
+  <!-- Branch Normal -->
+  <path d="M 484 142 L 548 118" fill="none" stroke="#006c45" stroke-width="2"/>
+  <polygon points="546,113 558,115 550,124" fill="#006c45"/>
+  <rect x="560" y="88" width="364" height="68" rx="6" fill="#e3f9e9" stroke="#2a6645" stroke-width="1.5"/>
+  <text x="580" y="116" font-size="13.5" font-weight="700" fill="#006c45">普通浏览与点击 → 直接安全执行</text>
+  <text x="580" y="138" font-size="12" fill="#161616">继续执行下一步，并把推理过程与耗时记录到「执行轨迹」</text>
+
+  <!-- Branch Sensitive -->
+  <path d="M 484 198 L 548 222" fill="none" stroke="#ad352f" stroke-width="2"/>
+  <polygon points="550,216 558,225 546,227" fill="#ad352f"/>
+  <rect x="560" y="178" width="364" height="92" rx="6" fill="#fff0ed" stroke="#ad352f" stroke-width="1.5"/>
+  <text x="580" y="206" font-size="13.5" font-weight="700" fill="#ad352f">命中高风险 → 立即暂停并弹窗提醒</text>
+  <text x="580" y="228" font-size="12" fill="#161616">控制台顶部亮起黄色确认条，你可以：</text>
+  <text x="580" y="250" font-size="12" font-weight="600" fill="#161616">1) 在左侧手机画面手动输密码  2) 点「允许继续」或「取消并中断」</text>
+</svg>

@@ -195,8 +195,15 @@ export function formatUiTreeForPrompt(nodes: UiNode[], maxTotalChars = 8500): st
     if (n.scrollable) flags.push("可滑动");
     if (n.focusable) flags.push("可输入/聚焦");
     if (n.checked) flags.push("已选中");
-    const cleanText = n.text.replace(/\s+/g, " ").trim();
-    const cleanDesc = n.contentDesc.replace(/\s+/g, " ").trim();
+    const flattenPreserveNewlines = (s: string) =>
+      s
+        .replace(/\r\n?/g, "\n")
+        .replace(/[ \t]+/g, " ")
+        .replace(/ *\n */g, "\\n")
+        .replace(/(?:\\n){3,}/g, "\\n\\n")
+        .trim();
+    const cleanText = flattenPreserveNewlines(n.text);
+    const cleanDesc = flattenPreserveNewlines(n.contentDesc);
     const cleanInner = n.descendantText?.replace(/\s+/g, " ").trim() ?? "";
     const boundsNote = n.normBounds
       ? `box=[${n.normBounds.nx1},${n.normBounds.ny1},${n.normBounds.nx2},${n.normBounds.ny2}]`
@@ -205,8 +212,8 @@ export function formatUiTreeForPrompt(nodes: UiNode[], maxTotalChars = 8500): st
       `[${n.id}]`,
       n.className || "View",
       flags.length ? `(${flags.join(",")})` : "",
-      cleanText ? `text="${cleanText.slice(0, 240)}"` : "",
-      cleanDesc && cleanDesc !== cleanText ? `desc="${cleanDesc.slice(0, 120)}"` : "",
+      cleanText ? `text="${cleanText.slice(0, 800)}"` : "",
+      cleanDesc && cleanDesc !== cleanText ? `desc="${cleanDesc.slice(0, 200)}"` : "",
       cleanInner ? `inner="${cleanInner.slice(0, 90)}"` : "",
       n.resourceId && n.resourceId !== "0_resource_name_obfuscated" ? `id="${n.resourceId}"` : "",
       `center=(${n.normCenter.nx},${n.normCenter.ny})`,

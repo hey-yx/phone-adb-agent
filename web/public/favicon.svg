@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="favGrad" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b63f6" />
+      <stop offset="100%" stop-color="#003cab" />
+    </linearGradient>
+  </defs>
+
+  <!-- Bold blue tile optimized for 16px-32px legibility -->
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="url(#favGrad)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="11.25" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1.5" />
+
+  <!-- Crisp thick phone frame -->
+  <rect x="17" y="10" width="30" height="44" rx="4.5" fill="#ffffff" />
+  <rect x="20.5" y="14.5" width="23" height="33" rx="2" fill="#0f172a" />
+
+  <!-- Bottom home indicator -->
+  <rect x="27" y="49.5" width="10" height="2" rx="1" fill="#003cab" fill-opacity="0.45" />
+
+  <!-- High-contrast VLM corner viewfinder ticks -->
+  <g stroke="#78a9ff" stroke-width="2.5" stroke-linecap="square">
+    <path d="M24 23 V18.5 H28.5" />
+    <path d="M35.5 18.5 H40 V23" />
+    <path d="M24 39 V43.5 H28.5" />
+    <path d="M35.5 43.5 H40 V39" />
+  </g>
+
+  <!-- Center touch pulse & target dot -->
+  <circle cx="32" cy="31" r="6" stroke="#4589ff" stroke-width="2" />
+  <circle cx="32" cy="31" r="3" fill="#ffffff" />
+</svg>

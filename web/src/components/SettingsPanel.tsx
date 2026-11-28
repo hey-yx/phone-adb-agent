@@ -1,6 +1,7 @@
 import { useState, type RefObject } from "react";
-import { api } from "../api/client";
+import { api, isLoopbackBaseUrl } from "../api/client";
 import type {
+  DiscoveredModelOption,
   PreferencesState,
   ProviderPreset,
   ReasoningEffortLevel,
@@ -13,6 +14,8 @@ interface SettingsPanelProps {
   visible: boolean;
   enterDir?: "next" | "prev";
   presets: ProviderPreset[];
+  refreshingPresets: boolean;
+  onRefreshPresets: () => void;
   prefs: PreferencesState;
   resolvedTheme: ResolvedTheme;
   updatePref: <K extends keyof PreferencesState>(key: K, value: PreferencesState[K]) => void;
@@ -24,12 +27,49 @@ interface SettingsPanelProps {
   onNotify: (message: string, type?: "info" | "success" | "error") => void;
 }
 
+type SpeedPresetId = "balanced" | "fast" | "accurate";
+
+const SPEED_PRESETS: Array<{
+  id: SpeedPresetId;
+  title: string;
+  desc: string;
+  useUiTree: boolean;
+  vlmMaxSide: string;
+  reasoningEffort: ReasoningEffortLevel;
+}> = [
+  {
+    id: "balanced",
+    title: "均衡推荐",
+    desc: "识别准、速度稳，适合绝大多数 App",
+    useUiTree: true,
+    vlmMaxSide: "896",
+    reasoningEffort: "low",
+  },
+  {
+    id: "fast",
+    title: "极速模式",
+    desc: "纯看图不读控件，适合刷视频 / 游戏",
+    useUiTree: false,
+    vlmMaxSide: "720",
+    reasoningEffort: "none",
+  },
+  {
+    id: "accurate",
+    title: "高精模式",
+    desc: "高清识图 + 深入推理，适合复杂文字页",
+    useUiTree: true,
+    vlmMaxSide: "1080",
+    reasoningEffort: "medium",
+  },
+];
+
 export function SettingsPanel({
   visible,
   enterDir,
   presets,
+  refreshingPresets,
+  onRefreshPresets,
   prefs,
-  resolvedTheme,
   updatePref,
   onSelectProvider,
   onResetSafetyDefaults,
@@ -40,14 +80,91 @@ export function SettingsPanel({
 }: SettingsPanelProps) {
   const [showKey, setShowKey] = useState(false);
   const [testingModel, setTestingModel] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(true);
+  const [probingUrl, setProbingUrl] = useState(false);
+  const [showAllModels, setShowAllModels] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [probedModelsByUrl, setProbedModelsByUrl] = useState<Record<string, DiscoveredModelOption[]>>({});
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  const activePreset = presets.find((p) => p.id === prefs.provider);
+  const normalizedBaseUrl = prefs.baseUrl.trim().replace(/\/+$/, "");
+  const activePreset =
+    presets.find((p) => p.id === prefs.provider) ??
+    presets.find((p) => p.base_url.trim().replace(/\/+$/, "") === normalizedBaseUrl);
+  const localPresets = presets.filter((p) => p.source === "local_service");
+  const envPresets = presets.filter((p) => p.source === "env");
+  const builtinPresets = presets.filter((p) => !p.source || p.source === "builtin");
+  const hasMatchingPresetId = presets.some((p) => p.id === prefs.provider);
+  const modelChoices = probedModelsByUrl[normalizedBaseUrl] ?? activePreset?.models ?? [];
+  const isLocalEndpoint = activePreset?.requires_api_key === false || isLoopbackBaseUrl(prefs.baseUrl);
+  const trimmedModel = prefs.model.trim();
+  const matchedChoice = modelChoices.find((m) => m.id === trimmedModel);
+  const looksTextOnlyModel =
+    Boolean(trimmedModel) &&
+    !matchedChoice &&
+    /(^|[/:_-])(qwen-?(?:max|plus|turbo)|deepseek-(?:chat|reasoner)|glm-4-(?:air|flash|plus|long)|text-embedding|bge-|rerank)/i.test(
+      trimmedModel,
+    ) &&
+    !/(vl|vision|4v|omni)/i.test(trimmedModel);
+  const visibleModelChoices = showAllModels ? modelChoices : modelChoices.slice(0, 8);
+  const hiddenModelCount = Math.max(0, modelChoices.length - visibleModelChoices.length);
+  const noStuckGuard = Number(prefs.maxDuration || 0) === 0 && Number(prefs.maxSameScreen || 0) === 0;
+
+  const matchedSpeedPreset = SPEED_PRESETS.find(
+    (p) =>
+      p.useUiTree === prefs.useUiTree &&
+      p.vlmMaxSide === prefs.vlmMaxSide &&
+      (p.reasoningEffort === prefs.reasoningEffort || (p.id === "balanced" && prefs.reasoningEffort === "")),
+  );
+
+  const applySpeedPreset = (preset: (typeof SPEED_PRESETS)[number]) => {
+    updatePref("useUiTree", preset.useUiTree);
+    updatePref("vlmMaxSide", preset.vlmMaxSide);
+    updatePref("reasoningEffort", preset.reasoningEffort);
+  };
+
+  const probeCustomEndpoint = async () => {
+    const baseUrl = prefs.baseUrl.trim();
+    if (!baseUrl) {
+      onNotify("请先填写接口地址", "error");
+      return;
+    }
+    setProbingUrl(true);
+    try {
+      const res = await api<{
+        base_url: string;
+        detected_kind: string;
+        models: DiscoveredModelOption[];
+        total_models: number;
+      }>("/api/presets/probe", {
+        method: "POST",
+        body: JSON.stringify({
+          base_url: baseUrl,
+          api_key: prefs.apiKey.trim(),
+        }),
+      });
+      const norm = res.base_url.trim().replace(/\/+$/, "");
+      updatePref("baseUrl", res.base_url);
+      setProbedModelsByUrl((prev) => ({ ...prev, [norm]: res.models }));
+      if (res.models.length > 0) {
+        if (!prefs.model.trim() || !res.models.some((m) => m.id === prefs.model.trim())) {
+          updatePref("model", res.models[0]!.id);
+        }
+        onNotify(`已从接口发现 ${res.models.length} 个视觉候选模型（共 ${res.total_models} 个模型）`, "success");
+      } else {
+        onNotify(`接口连通成功（共 ${res.total_models} 个模型），但未识别到支持视觉的模型`, "info");
+      }
+    } catch (err) {
+      onNotify((err as Error).message, "error");
+    } finally {
+      setProbingUrl(false);
+    }
+  };
 
   const testModelConnection = async () => {
     setTestingModel(true);
+    setTestResult(null);
     try {
-      const res = await api<{ model: string; latency_ms: number }>("/api/agent/test-model", {
+      const res = await api<{ model: string; latency_ms: number; vision_ok?: boolean }>("/api/agent/test-model", {
         method: "POST",
         body: JSON.stringify({
           api_key: prefs.apiKey.trim(),
@@ -55,25 +172,31 @@ export function SettingsPanel({
           model: prefs.model.trim(),
         }),
       });
-      onNotify(`模型 ${res.model} 连通正常（${res.latency_ms}ms）`, "success");
+      const msg = `${res.model} ${res.vision_ok ? "视觉连通正常" : "连通正常"}（${res.latency_ms}ms）`;
+      setTestResult({ ok: true, text: msg });
+      onNotify(msg, "success");
     } catch (err) {
-      onNotify((err as Error).message, "error");
+      const msg = (err as Error).message;
+      setTestResult({ ok: false, text: msg });
+      onNotify(msg, "error");
     } finally {
       setTestingModel(false);
     }
   };
 
-  const envNotice = capabilities
-    ? capabilities.has_env_api_key
-      ? "已检测到服务端环境变量 Key（留空即可直接使用）。"
-      : "当前未检测到服务端环境变量 Key，请在此输入或在启动服务前导出 DASHSCOPE_API_KEY。"
-    : "正在检查服务端环境变量 Key 状态…";
+  const envNotice = isLocalEndpoint
+    ? "本地免密服务无需填写 API Key。"
+    : capabilities
+      ? capabilities.has_env_api_key
+        ? "已检测到服务端环境变量 Key，留空即可直接使用。"
+        : "请填入模型服务商提供的 API Key（或配置服务端环境变量）。"
+      : "正在检查服务端环境变量状态…";
 
   const capNotice = capabilities
     ? capabilities.available
-      ? `视频流引擎已就绪：scrcpy ${capabilities.scrcpyVersion} + ffmpeg（${capabilities.ffmpegPath}）`
-      : `视频流引擎未就绪（${capabilities.reason || "缺少 scrcpy/ffmpeg"}），将自动回退 adb screencap。`
-    : "正在检测本机 scrcpy + ffmpeg 视频流能力…";
+      ? `视频流引擎已就绪：scrcpy ${capabilities.scrcpyVersion} + ffmpeg`
+      : `视频流引擎未就绪（${capabilities.reason || "缺少 scrcpy/ffmpeg"}），将自动使用截图模式。`
+    : "正在检测本机视频流支持…";
 
   return (
     <section
@@ -86,38 +209,90 @@ export function SettingsPanel({
     >
       <div className="view-header">
         <div>
-          <h1 className="view-title">视觉模型与防卡死策略</h1>
-          <p className="view-desc">选择 OpenAI 兼容视觉推理模型，并设置步数上限、超时熔断、同屏卡死阈值与敏感操作人工接管规则。</p>
+          <h1 className="view-title">模型与运行设置</h1>
+          <p className="view-desc">配置能看懂手机屏幕的 AI 视觉模型，并按需调整运行速度与安全保护。</p>
         </div>
-        <button type="button" className="btn btn-sm btn-primary" onClick={() => onSwitchTab("console")}>
-          返回控制台
-        </button>
+        <div className="btn-group">
+          <a
+            href="/docs/guide/model-setup"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm btn-ghost"
+          >
+            模型配置教程 ↗
+          </a>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => onSwitchTab("console")}>
+            返回控制台
+          </button>
+        </div>
       </div>
 
       <div className="split-grid-2">
         <div className="grid-pane">
-          <h2 className="section-head">视觉大模型接入</h2>
+          <h2 className="section-head">
+            <span>1. AI 视觉模型</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              id="refreshPresetsBtn"
+              disabled={refreshingPresets}
+              aria-busy={refreshingPresets ? "true" : undefined}
+              onClick={onRefreshPresets}
+            >
+              {refreshingPresets && <span className="inline-spinner" aria-hidden="true" />}
+              <span>{refreshingPresets ? "探测中…" : "刷新本地探测"}</span>
+            </button>
+          </h2>
 
           <label className="field">
-            <span className="field-label">模型提供商预设</span>
+            <span className="field-label">模型服务商</span>
             <span className="field-control field-control-select">
               <select
                 id="providerSelect"
                 className="select"
-                value={prefs.provider}
-                onChange={(e) => onSelectProvider(e.target.value)}
+                value={hasMatchingPresetId ? prefs.provider : "custom"}
+                onChange={(e) => {
+                  setTestResult(null);
+                  onSelectProvider(e.target.value);
+                }}
               >
-                {presets.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
+                {localPresets.length > 0 && (
+                  <optgroup label="自动发现的本地服务">
+                    {localPresets.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {envPresets.length > 0 && (
+                  <optgroup label="环境变量配置">
+                    {envPresets.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="云端与标准预设">
+                  {builtinPresets.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </optgroup>
+                {!hasMatchingPresetId && <option value="custom">自定义配置（保留当前地址与模型）</option>}
               </select>
+            </span>
+            <span className="field-hint">
+              {localPresets.length > 0
+                ? `已自动发现 ${localPresets.length} 个本地视觉模型服务。`
+                : "支持阿里云百炼、智谱 AI、Ollama / LM Studio 等，选好服务商后填入 Key 即可。"}
             </span>
           </label>
 
           <label className="field">
-            <span className="field-label">模型名称</span>
+            <span className="field-label">视觉模型</span>
             <span className="field-control">
               <input
                 id="modelInput"
@@ -127,23 +302,55 @@ export function SettingsPanel({
                 onChange={(e) => updatePref("model", e.target.value)}
               />
             </span>
+            {modelChoices.length > 0 && (
+              <div className="model-chip-list" aria-label="可选视觉模型候选">
+                {visibleModelChoices.map((m) => {
+                  const active = trimmedModel === m.id;
+                  const shortTitle = m.label.includes(" (") ? m.label.split(" (")[0]! : m.id;
+                  const tag =
+                    m.vision_confidence === "verified"
+                      ? m.reasoning === false
+                        ? "视觉·快"
+                        : "视觉"
+                      : m.vision_confidence === "inferred"
+                        ? "推断视觉"
+                        : "待确认";
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`model-chip${active ? " is-active" : ""}`}
+                      title={`${m.id}${m.owned_by ? ` · ${m.owned_by}` : ""}`}
+                      onClick={() => {
+                        updatePref("model", m.id);
+                        setTestResult(null);
+                      }}
+                    >
+                      <span className="model-chip-name">{shortTitle}</span>
+                      <span className="model-chip-tag">{tag}</span>
+                    </button>
+                  );
+                })}
+                {modelChoices.length > 8 && (
+                  <button
+                    type="button"
+                    className="model-chip model-chip-more"
+                    onClick={() => setShowAllModels((v) => !v)}
+                  >
+                    {showAllModels ? "收起" : `+${hiddenModelCount} 更多`}
+                  </button>
+                )}
+              </div>
+            )}
+            {looksTextOnlyModel && (
+              <span className="field-error">
+                提示：「{trimmedModel}」通常是纯文本模型，无法看懂手机截图；请改选带 VL/Vision 的视觉模型。
+              </span>
+            )}
           </label>
 
           <label className="field">
-            <span className="field-label">Base URL</span>
-            <span className="field-control">
-              <input
-                id="baseUrlInput"
-                className="input mono"
-                type="text"
-                value={prefs.baseUrl}
-                onChange={(e) => updatePref("baseUrl", e.target.value)}
-              />
-            </span>
-          </label>
-
-          <label className="field">
-            <span className="field-label">API Key（留空时自动尝试读取服务端环境变量 DASHSCOPE_API_KEY / OPENAI_API_KEY）</span>
+            <span className="field-label">{isLocalEndpoint ? "API Key（本地接口可留空）" : "API Key"}</span>
             <div className="input-row">
               <span className="field-control">
                 <input
@@ -151,9 +358,12 @@ export function SettingsPanel({
                   id="apiKeyInput"
                   className="input mono"
                   type={showKey ? "text" : "password"}
-                  placeholder="sk-..."
+                  placeholder={isLocalEndpoint ? "本地接口可留空" : "sk-..."}
                   value={prefs.apiKey}
-                  onChange={(e) => updatePref("apiKey", e.target.value)}
+                  onChange={(e) => {
+                    updatePref("apiKey", e.target.value);
+                    setTestResult(null);
+                  }}
                 />
               </span>
               <button
@@ -173,37 +383,112 @@ export function SettingsPanel({
                 onClick={() => void testModelConnection()}
               >
                 {testingModel && <span className="inline-spinner" aria-hidden="true" />}
-                <span>{testingModel ? "测试中…" : "测试连通"}</span>
+                <span>{testingModel ? "测试中…" : "测试连接"}</span>
               </button>
             </div>
             <span className="field-hint" id="envKeyNotice">
               {envNotice}
             </span>
+            {testResult && (
+              <div className={`test-result-line ${testResult.ok ? "is-ok" : "is-fail"}`} role="status">
+                <span>{testResult.ok ? "✓" : "✕"}</span>
+                <span>{testResult.text}</span>
+              </div>
+            )}
+          </label>
+
+          <label className="field">
+            <span className="field-label">接口地址 (Base URL)</span>
+            <div className="input-row">
+              <span className="field-control">
+                <input
+                  id="baseUrlInput"
+                  className="input mono"
+                  type="text"
+                  value={prefs.baseUrl}
+                  onChange={(e) => {
+                    updatePref("baseUrl", e.target.value);
+                    setTestResult(null);
+                  }}
+                />
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                id="probeEndpointBtn"
+                disabled={probingUrl}
+                aria-busy={probingUrl ? "true" : undefined}
+                onClick={() => void probeCustomEndpoint()}
+              >
+                {probingUrl && <span className="inline-spinner" aria-hidden="true" />}
+                <span>{probingUrl ? "探测中…" : "探测模型"}</span>
+              </button>
+            </div>
           </label>
 
           <div className="notice-box" id="providerNote">
             {activePreset?.notes ??
-              "提示：qwen-max 为纯文本模型无法看图；手机自动化建议用 qwen-vl-max / qwen3-vl-plus 或智谱 glm-4v-plus / autoglm-phone。"}
+              "提示：手机自动化需要支持看图的视觉模型，例如 qwen-vl-max / qwen3-vl-plus 或 glm-4v-plus。"}
           </div>
         </div>
 
         <div className="grid-pane">
           <h2 className="section-head">
-            <span>防卡死与安全中断阈值</span>
+            <span>2. 速度与安全保护</span>
             <button
               type="button"
               className="btn btn-sm btn-ghost"
               onClick={() => {
                 onResetSafetyDefaults();
+                onNotify("已恢复默认安全设置", "info");
               }}
             >
               恢复默认
             </button>
           </h2>
 
+          <div className="field">
+            <span className="field-label">运行模式</span>
+            <div className="mode-preset-grid" role="group" aria-label="运行速度与精度预设">
+              {SPEED_PRESETS.map((preset) => {
+                const isActive = matchedSpeedPreset?.id === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`mode-preset-card${isActive ? " is-active" : ""}`}
+                    aria-pressed={isActive}
+                    onClick={() => applySpeedPreset(preset)}
+                  >
+                    <strong className="mode-preset-title">{preset.title}</strong>
+                    <span className="mode-preset-desc">{preset.desc}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {!matchedSpeedPreset && (
+              <span className="field-hint">当前使用自定义高级参数（点击上方卡片可一键切换预设）。</span>
+            )}
+          </div>
+
+          <div className="field">
+            <label className="check-light">
+              <input
+                type="checkbox"
+                id="confirmSensitive"
+                checked={prefs.confirmSensitive}
+                onChange={(e) => updatePref("confirmSensitive", e.target.checked)}
+              />
+              <span>高风险操作前暂停确认</span>
+            </label>
+            <span className="field-hint" style={{ paddingLeft: 24 }}>
+              支付、转账、删除、卸载、输入密码或验证码前自动暂停，等待你人工确认后才继续。
+            </span>
+          </div>
+
           <div className="field-grid-2">
             <label className="field">
-              <span className="field-label">单轮最大步数上限</span>
+              <span className="field-label">单轮最大步数</span>
               <span className="field-control">
                 <input
                   id="maxSteps"
@@ -217,7 +502,7 @@ export function SettingsPanel({
               </span>
             </label>
             <label className="field">
-              <span className="field-label">全局最长运行秒数 (0=不限时)</span>
+              <span className="field-label">最长运行时间 (秒，0=不限时)</span>
               <span className="field-control">
                 <input
                   id="maxDuration"
@@ -230,46 +515,14 @@ export function SettingsPanel({
                 />
               </span>
             </label>
-            <label className="field">
-              <span className="field-label">连续同屏卡死阈值 (0=关闭)</span>
-              <span className="field-control">
-                <input
-                  id="maxSameScreen"
-                  className="input tabular"
-                  type="number"
-                  min="0"
-                  max="50"
-                  value={prefs.maxSameScreen}
-                  onChange={(e) => updatePref("maxSameScreen", e.target.value)}
-                />
-              </span>
-            </label>
-            <label className="field">
-              <span className="field-label">步间等待延迟 (秒)</span>
-              <span className="field-control">
-                <input
-                  id="stepDelay"
-                  className="input tabular"
-                  type="number"
-                  min="0.2"
-                  max="10"
-                  step="0.2"
-                  value={prefs.stepDelay}
-                  onChange={(e) => updatePref("stepDelay", e.target.value)}
-                />
-              </span>
-            </label>
           </div>
 
-          <label className="check-light">
-            <input
-              type="checkbox"
-              id="confirmSensitive"
-              checked={prefs.confirmSensitive}
-              onChange={(e) => updatePref("confirmSensitive", e.target.checked)}
-            />
-            <span>智能识别真实敏感操作（支付 / 转账 / 删除数据 / 密码验证码等）前暂停确认，自动忽略搜索清空与普通浏览</span>
-          </label>
+          {(noStuckGuard || !prefs.confirmSensitive) && (
+            <div className="notice-box notice-box-warn">
+              {noStuckGuard && <div>提醒：已关闭超时限制与同屏卡死检测，任务将运行至步数上限或手动停止。</div>}
+              {!prefs.confirmSensitive && <div>提醒：高风险操作人工确认已关闭，敏感动作将直接执行。</div>}
+            </div>
+          )}
 
           <div className="advanced-details" data-open={advancedOpen ? "true" : "false"}>
             <button
@@ -279,7 +532,7 @@ export function SettingsPanel({
               aria-controls="advancedDetailsBody"
               onClick={() => setAdvancedOpen((v) => !v)}
             >
-              <span>高级采集与界面选项</span>
+              <span>高级参数（一般无需修改）</span>
               <span className="acc-chevron" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                   <path
@@ -295,6 +548,38 @@ export function SettingsPanel({
             <div className="advanced-details-panel" id="advancedDetailsBody" aria-hidden={!advancedOpen}>
               <div className="advanced-details-inner">
                 <div className="advanced-details-body">
+                  <div className="field-grid-2">
+                    <label className="field">
+                      <span className="field-label">连续同屏卡死阈值 (0=关闭)</span>
+                      <span className="field-control">
+                        <input
+                          id="maxSameScreen"
+                          className="input tabular"
+                          type="number"
+                          min="0"
+                          max="50"
+                          value={prefs.maxSameScreen}
+                          onChange={(e) => updatePref("maxSameScreen", e.target.value)}
+                        />
+                      </span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">步间等待 (秒)</span>
+                      <span className="field-control">
+                        <input
+                          id="stepDelay"
+                          className="input tabular"
+                          type="number"
+                          min="0.2"
+                          max="10"
+                          step="0.2"
+                          value={prefs.stepDelay}
+                          onChange={(e) => updatePref("stepDelay", e.target.value)}
+                        />
+                      </span>
+                    </label>
+                  </div>
+
                   <label className="check-light">
                     <input
                       type="checkbox"
@@ -302,7 +587,7 @@ export function SettingsPanel({
                       checked={prefs.useScrcpy}
                       onChange={(e) => updatePref("useScrcpy", e.target.checked)}
                     />
-                    <span>优先使用 scrcpy 实时视频流取帧（失败自动回退 screencap）</span>
+                    <span>优先使用 scrcpy 实时视频流取帧（失败自动回退截图）</span>
                   </label>
 
                   <label className="check-light">
@@ -312,100 +597,43 @@ export function SettingsPanel({
                       checked={prefs.useUiTree}
                       onChange={(e) => updatePref("useUiTree", e.target.checked)}
                     />
-                    <span>同时提取控件树给模型（优先按 element_id 点击并读取长文本）</span>
+                    <span>同时提取控件树给模型（点击更稳且支持长文本读取）</span>
                   </label>
 
-                  <label className="field">
-                    <span className="field-label">视觉模型送图长边上限（越小越快，配合控件树推荐 896）</span>
-                    <span className="field-control field-control-select">
-                      <select
-                        id="vlmMaxSideSelect"
-                        className="select"
-                        value={prefs.vlmMaxSide}
-                        onChange={(e) => updatePref("vlmMaxSide", e.target.value)}
-                      >
-                        <option value="720">720px（最快 / 省 Token）</option>
-                        <option value="896">896px（均衡推荐）</option>
-                        <option value="1080">1080px（高细节）</option>
-                      </select>
-                    </span>
-                  </label>
+                  <div className="field-grid-2">
+                    <label className="field">
+                      <span className="field-label">送图清晰度上限</span>
+                      <span className="field-control field-control-select">
+                        <select
+                          id="vlmMaxSideSelect"
+                          className="select"
+                          value={prefs.vlmMaxSide}
+                          onChange={(e) => updatePref("vlmMaxSide", e.target.value)}
+                        >
+                          <option value="720">720px（最快 / 省 Token）</option>
+                          <option value="896">896px（均衡推荐）</option>
+                          <option value="1080">1080px（高细节）</option>
+                        </select>
+                      </span>
+                    </label>
 
-                  <label className="field">
-                    <span className="field-label">推理思考深度（降低思考可大幅缩短每步等待；部分模型不支持时会自动回退）</span>
-                    <span className="field-control field-control-select">
-                      <select
-                        id="reasoningEffortSelect"
-                        className="select"
-                        value={prefs.reasoningEffort}
-                        onChange={(e) => updatePref("reasoningEffort", e.target.value as ReasoningEffortLevel)}
-                      >
-                        <option value="">默认（跟随模型）</option>
-                        <option value="low">low（低思考 · 提速推荐）</option>
-                        <option value="none">none（关闭思考 · 最快）</option>
-                        <option value="medium">medium（适中）</option>
-                        <option value="high">high（深度思考）</option>
-                      </select>
-                    </span>
-                  </label>
-
-                  <div className="field">
-                    <span className="field-label">界面外观主题</span>
-                    <div className="switcher" role="group" aria-label="界面外观主题">
-                      <button
-                        type="button"
-                        className="sw-btn"
-                        aria-pressed={prefs.themeMode === "system"}
-                        onClick={() => updatePref("themeMode", "system")}
-                      >
-                        跟随系统
-                      </button>
-                      <button
-                        type="button"
-                        className="sw-btn"
-                        aria-pressed={prefs.themeMode === "light"}
-                        onClick={() => updatePref("themeMode", "light")}
-                      >
-                        亮色
-                      </button>
-                      <button
-                        type="button"
-                        className="sw-btn"
-                        aria-pressed={prefs.themeMode === "dark"}
-                        onClick={() => updatePref("themeMode", "dark")}
-                      >
-                        暗色
-                      </button>
-                    </div>
-                    <span className="field-hint">
-                      {prefs.themeMode === "system"
-                        ? `当前自动跟随系统模式（${resolvedTheme === "dark" ? "暗色" : "亮色"}）`
-                        : prefs.themeMode === "dark"
-                          ? "已手动锁定为暗色模式"
-                          : "已手动锁定为亮色模式"}
-                    </span>
-                  </div>
-
-                  <div className="field">
-                    <span className="field-label">输入框焦点底线激活方向</span>
-                    <div className="switcher" role="group" aria-label="输入框焦点底线激活方向">
-                      <button
-                        type="button"
-                        className="sw-btn"
-                        aria-pressed={prefs.inputFocusDir === "center"}
-                        onClick={() => updatePref("inputFocusDir", "center")}
-                      >
-                        中间向两边
-                      </button>
-                      <button
-                        type="button"
-                        className="sw-btn"
-                        aria-pressed={prefs.inputFocusDir === "left"}
-                        onClick={() => updatePref("inputFocusDir", "left")}
-                      >
-                        从左到右
-                      </button>
-                    </div>
+                    <label className="field">
+                      <span className="field-label">推理思考深度</span>
+                      <span className="field-control field-control-select">
+                        <select
+                          id="reasoningEffortSelect"
+                          className="select"
+                          value={prefs.reasoningEffort}
+                          onChange={(e) => updatePref("reasoningEffort", e.target.value as ReasoningEffortLevel)}
+                        >
+                          <option value="">默认（跟随模型）</option>
+                          <option value="low">low（低思考 · 提速推荐）</option>
+                          <option value="none">none（关闭思考 · 最快）</option>
+                          <option value="medium">medium（适中）</option>
+                          <option value="high">high（深度思考）</option>
+                        </select>
+                      </span>
+                    </label>
                   </div>
 
                   <div className="notice-box" id="capabilityNote">

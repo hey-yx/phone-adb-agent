@@ -1,0 +1,44 @@
+# Phone ADB Agent Documentation - Search & AI Crawler Policy
+# Full index for LLM/GEO retrieval:
+# llms.txt: https://hey-yx.com/phoneagent/docs/llms.txt
+# llms-full.txt: https://hey-yx.com/phoneagent/docs/llms-full.txt
+
+User-agent: *
+Allow: /
+
+# Search engines
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: Baiduspider
+Allow: /
+
+# AI search & citation bots
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Claude-SearchBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: Applebot
+Allow: /
+
+User-agent: Bytespider
+Allow: /
+
+Sitemap: https://hey-yx.com/phoneagent/docs/sitemap.xml

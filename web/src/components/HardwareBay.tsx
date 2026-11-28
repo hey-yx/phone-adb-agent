@@ -101,18 +101,14 @@ function formatStreamHint(opts: {
   controlReady: boolean;
   screenAwake: boolean;
 }): string {
-  if (!opts.screenAwake) return "屏幕已息屏（点击画面唤醒）";
+  if (!opts.screenAwake) return "已息屏（点击画面亮屏）";
   if (opts.mode === "connecting") {
-    return opts.useH264 ? "WebCodecs 直通（连接中）" : "scrcpy 实时流（连接中）";
+    return "正在连接画面…";
   }
-  if (opts.mode === "screencap") return "screencap 兜底截图";
-  if (opts.mode === "raw") {
-    return opts.controlReady ? "MJPEG 回退（原生触控）" : "MJPEG 回退（ADB 触控）";
+  if (opts.mode === "screencap" || opts.mode === "raw") {
+    return "截图模式（点击/拖拽控制）";
   }
-  if (opts.useH264) {
-    return opts.controlReady ? "WebCodecs 直通（原生触控）" : "WebCodecs 直通（ADB 触控）";
-  }
-  return opts.controlReady ? "scrcpy 流（原生触控）" : "scrcpy 实时流（点击或拖拽）";
+  return opts.controlReady ? "实时画面（可直接点击与滑动）" : "实时画面（点击或拖拽）";
 }
 
 export function HardwareBay({
@@ -135,6 +131,7 @@ export function HardwareBay({
   onDeviceDisconnected,
 }: HardwareBayProps) {
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [displaySettingsOpen, setDisplaySettingsOpen] = useState(false);
   const [hasFrame, setHasFrame] = useState(false);
   const hasFrameRef = useRef(false);
   const markHasFrame = useCallback((next: boolean) => {
@@ -1254,71 +1251,15 @@ export function HardwareBay({
     }
   };
 
+  const isPresetSmooth = previewMaxSize === "720" && previewMaxFps === "30" && previewBitrate === "1500000";
+  const isPresetBalanced = previewMaxSize === "900" && previewMaxFps === "60" && previewBitrate === "";
+  const isPresetHd = previewMaxSize === "1080" && previewMaxFps === "60" && previewBitrate === "6000000";
+
   return (
     <aside className="hardware-bay" aria-label="实时手机镜像与硬件控制">
       <div className="bay-bar">
-        <h2 className="bay-title">实时镜像台</h2>
+        <h2 className="bay-title">手机画面</h2>
         <div className="bay-controls">
-          <select
-            id="previewMaxSize"
-            className="bay-select mono"
-            aria-label="实时画面分辨率"
-            title="实时画面分辨率 (scrcpy max_size)"
-            value={previewMaxSize}
-            onChange={(e) => onChangePreviewMaxSize(e.target.value)}
-          >
-            <option value="540">540p</option>
-            <option value="720">720p</option>
-            <option value="900">900p</option>
-            <option value="1080">1080p</option>
-            <option value="1440">1440p</option>
-          </select>
-          <select
-            id="previewMaxFps"
-            className="bay-select mono"
-            aria-label="实时画面帧率"
-            title="实时画面帧率 (max_fps)"
-            value={previewMaxFps}
-            onChange={(e) => onChangePreviewMaxFps(e.target.value)}
-          >
-            <option value="15">15fps</option>
-            <option value="24">24fps</option>
-            <option value="30">30fps</option>
-            <option value="45">45fps</option>
-            <option value="60">60fps</option>
-          </select>
-          <select
-            id="previewBitrate"
-            className="bay-select mono"
-            aria-label="实时画面码率"
-            title="视频编码码率 (video_bit_rate)"
-            value={previewBitrate}
-            onChange={(e) => onChangePreviewBitrate(e.target.value)}
-          >
-            <option value="">自动码率</option>
-            <option value="1500000">1.5M</option>
-            <option value="3000000">3M</option>
-            <option value="6000000">6M</option>
-          </select>
-          <button
-            type="button"
-            id="toggleTelemetryBtn"
-            className={`bay-toggle-btn mono${showTelemetry ? " is-active" : ""}`}
-            aria-expanded={showTelemetry}
-            aria-controls="streamTelemetry"
-            title={showTelemetry ? "折叠 Socket 与传输监控" : "展开 Socket 与传输监控"}
-            onClick={onToggleTelemetry}
-          >
-            <span>监控</span>
-            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-              <path
-                d="M3 4.5L6 7.5L9 4.5"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="square"
-              />
-            </svg>
-          </button>
           <label className="check-dark">
             <input
               type="checkbox"
@@ -1328,8 +1269,123 @@ export function HardwareBay({
             />
             <span>实时画面</span>
           </label>
+          <button
+            type="button"
+            id="toggleDisplaySettingsBtn"
+            className={`bay-toggle-btn${displaySettingsOpen ? " is-active" : ""}`}
+            aria-expanded={displaySettingsOpen}
+            aria-controls="bayDisplaySettings"
+            title={displaySettingsOpen ? "收起画质与诊断设置" : "展开画质与传输诊断设置"}
+            onClick={() => setDisplaySettingsOpen((v) => !v)}
+          >
+            <span>画质</span>
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path
+                d="M3 4.5L6 7.5L9 4.5"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="square"
+              />
+            </svg>
+          </button>
         </div>
       </div>
+
+      {displaySettingsOpen && (
+        <div className="bay-settings-drawer" id="bayDisplaySettings">
+          <div className="bay-preset-row" role="group" aria-label="画面预设">
+            <span className="bay-settings-label">清晰度预设</span>
+            <div className="bay-preset-group">
+              <button
+                type="button"
+                className={`bay-preset-btn${isPresetSmooth ? " is-active" : ""}`}
+                onClick={() => {
+                  onChangePreviewMaxSize("720");
+                  onChangePreviewMaxFps("30");
+                  onChangePreviewBitrate("1500000");
+                }}
+              >
+                流畅
+              </button>
+              <button
+                type="button"
+                className={`bay-preset-btn${isPresetBalanced ? " is-active" : ""}`}
+                onClick={() => {
+                  onChangePreviewMaxSize("900");
+                  onChangePreviewMaxFps("60");
+                  onChangePreviewBitrate("");
+                }}
+              >
+                均衡
+              </button>
+              <button
+                type="button"
+                className={`bay-preset-btn${isPresetHd ? " is-active" : ""}`}
+                onClick={() => {
+                  onChangePreviewMaxSize("1080");
+                  onChangePreviewMaxFps("60");
+                  onChangePreviewBitrate("6000000");
+                }}
+              >
+                高清
+              </button>
+            </div>
+          </div>
+
+          <div className="bay-custom-row">
+            <select
+              id="previewMaxSize"
+              className="bay-select mono"
+              aria-label="实时画面分辨率"
+              title="实时画面分辨率 (scrcpy max_size)"
+              value={previewMaxSize}
+              onChange={(e) => onChangePreviewMaxSize(e.target.value)}
+            >
+              <option value="540">540p</option>
+              <option value="720">720p</option>
+              <option value="900">900p</option>
+              <option value="1080">1080p</option>
+              <option value="1440">1440p</option>
+            </select>
+            <select
+              id="previewMaxFps"
+              className="bay-select mono"
+              aria-label="实时画面帧率"
+              title="实时画面帧率 (max_fps)"
+              value={previewMaxFps}
+              onChange={(e) => onChangePreviewMaxFps(e.target.value)}
+            >
+              <option value="15">15fps</option>
+              <option value="24">24fps</option>
+              <option value="30">30fps</option>
+              <option value="45">45fps</option>
+              <option value="60">60fps</option>
+            </select>
+            <select
+              id="previewBitrate"
+              className="bay-select mono"
+              aria-label="实时画面码率"
+              title="视频编码码率 (video_bit_rate)"
+              value={previewBitrate}
+              onChange={(e) => onChangePreviewBitrate(e.target.value)}
+            >
+              <option value="">自动码率</option>
+              <option value="1500000">1.5M</option>
+              <option value="3000000">3M</option>
+              <option value="6000000">6M</option>
+            </select>
+            <label className="check-dark" style={{ marginLeft: "auto" }}>
+              <input
+                type="checkbox"
+                id="toggleTelemetryBtn"
+                checked={showTelemetry}
+                onChange={onToggleTelemetry}
+              />
+              <span>显示传输诊断</span>
+            </label>
+          </div>
+        </div>
+      )}
 
       <div className="bay-meta mono">
         <span id="stageDeviceBadge">{selectedSerial ? `设备 ${selectedSerial}` : "等待设备接入"}</span>
@@ -1440,10 +1496,18 @@ export function HardwareBay({
                 : "优先建议插 USB 数据线并开启「USB 调试 (adb)」，或前往无线配对页面接入同局域网手机。"}
             </span>
             {!isDeviceOnline && (
-              <div className="btn-group">
+              <div className="btn-group" style={{ justifyContent: "center" }}>
                 <button type="button" className="btn btn-sm btn-primary" onClick={() => onSwitchTab("devices")}>
                   配置无线 ADB
                 </button>
+                <a
+                  href="/docs/guide/connect-device"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-sm bay-empty-doc-link"
+                >
+                  查看连接教程 ↗
+                </a>
               </div>
             )}
           </div>

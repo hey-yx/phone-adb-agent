@@ -2,6 +2,27 @@ import { Elysia, t } from "elysia";
 
 import type { AgentManager } from "../agent-manager";
 
+const profileUpdateSchema = t.Optional(
+  t.Union([
+    t.Null(),
+    t.Object({
+      enabled: t.Boolean(),
+      update_avatar: t.Optional(t.Boolean()),
+      update_nickname: t.Optional(t.Boolean()),
+      avatar_mode: t.Optional(t.Union([t.Literal("pool"), t.Literal("api")])),
+      avatar_provider: t.Optional(t.String()),
+      avatar_custom_url: t.Optional(t.String()),
+      avatar_custom_json_path: t.Optional(t.String()),
+      avatar_group: t.Optional(t.String()),
+      nickname_mode: t.Optional(t.Union([t.Literal("pool"), t.Literal("generate"), t.Literal("custom_api")])),
+      nickname_style: t.Optional(t.String()),
+      nickname_custom_url: t.Optional(t.String()),
+      nickname_custom_json_path: t.Optional(t.String()),
+      cleanup_avatar: t.Optional(t.Boolean()),
+    }),
+  ]),
+);
+
 export function createAgentRoutes(agentManager: AgentManager) {
   return new Elysia()
     .post(
@@ -39,6 +60,17 @@ export function createAgentRoutes(agentManager: AgentManager) {
           reasoning_effort: t.Optional(
             t.Union([t.Literal(""), t.Literal("none"), t.Literal("low"), t.Literal("medium"), t.Literal("high")]),
           ),
+          persona_id: t.Optional(t.Union([t.Number({ minimum: 1 }), t.Null()])),
+          library_id: t.Optional(t.Union([t.Number({ minimum: 1 }), t.Null()])),
+          comment_mode: t.Optional(
+            t.Union([t.Literal(""), t.Literal("ai_only"), t.Literal("library_only"), t.Literal("hybrid")]),
+          ),
+          promo_intent: t.Optional(t.String()),
+          collect_template_id: t.Optional(t.Union([t.Number({ minimum: 1 }), t.Null()])),
+          collect_fields: t.Optional(
+            t.Array(t.Union([t.String(), t.Object({ key: t.String(), label: t.String() })])),
+          ),
+          profile_update: profileUpdateSchema,
         }),
       },
     )

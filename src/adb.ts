@@ -9,6 +9,7 @@ export {
   parseCurrentAppOutput,
   parseLaunchAppTarget,
   parsePmUsersOutput,
+  parseRawScreencapFrame,
   parseResolvedActivityComponent,
   parseScreenAwake,
   resolveAppPackageAlias,

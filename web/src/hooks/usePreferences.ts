@@ -1,7 +1,42 @@
-import { useCallback, useEffect, useState } from "react";
-import type { PreferencesState, ProviderPreset, ResolvedTheme, ThemeMode } from "../types";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  CollectFieldSpec,
+  PreferencesState,
+  ProfileUpdateConfig,
+  ProviderPreset,
+  ResolvedTheme,
+  ThemeMode,
+} from "../types";
+
+export const DEFAULT_PROFILE_UPDATE_PREF: ProfileUpdateConfig = {
+  enabled: false,
+  update_avatar: true,
+  update_nickname: true,
+  avatar_mode: "pool",
+  avatar_provider: "dicebear_lorelei",
+  avatar_custom_url: "",
+  avatar_custom_json_path: "",
+  avatar_group: "",
+  nickname_mode: "pool",
+  nickname_style: "mixed",
+  nickname_custom_url: "",
+  nickname_custom_json_path: "",
+  cleanup_avatar: true,
+};
 
 export const PREF_KEY = "phone-adb-agent.carbon.prefs.v1";
+
+function normalizeUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, "");
+}
+
+function hasSavedPrefsInStorage(): boolean {
+  try {
+    return Boolean(localStorage.getItem(PREF_KEY));
+  } catch {
+    return false;
+  }
+}
 
 function getSystemTheme(): ResolvedTheme {
   if (typeof window !== "undefined" && window.matchMedia) {
@@ -34,10 +69,17 @@ export const DEFAULT_PREFS: PreferencesState = {
   vlmMaxSide: "896",
   appUserId: "",
   reasoningEffort: "",
+  personaId: "",
+  libraryId: "",
+  commentMode: "hybrid",
+  promoIntent: "",
+  collectTemplateId: "",
+  collectFields: [],
+  profileUpdate: DEFAULT_PROFILE_UPDATE_PREF,
   previewMaxSize: "900",
   previewMaxFps: "60",
   previewBitrate: "",
-  showTelemetry: true,
+  showTelemetry: false,
   inputFocusDir: "center",
   themeMode: "system",
 };
@@ -66,6 +108,58 @@ function loadInitialPrefs(): PreferencesState {
         parsed.reasoningEffort === "high"
           ? parsed.reasoningEffort
           : DEFAULT_PREFS.reasoningEffort,
+      personaId: parsed.personaId !== undefined ? String(parsed.personaId) : DEFAULT_PREFS.personaId,
+      libraryId: parsed.libraryId !== undefined ? String(parsed.libraryId) : DEFAULT_PREFS.libraryId,
+      commentMode:
+        parsed.commentMode === "ai_only" ||
+        parsed.commentMode === "library_only" ||
+        parsed.commentMode === "hybrid"
+          ? parsed.commentMode
+          : DEFAULT_PREFS.commentMode,
+      promoIntent: parsed.promoIntent !== undefined ? String(parsed.promoIntent) : DEFAULT_PREFS.promoIntent,
+      collectTemplateId:
+        parsed.collectTemplateId !== undefined ? String(parsed.collectTemplateId) : DEFAULT_PREFS.collectTemplateId,
+      collectFields: Array.isArray(parsed.collectFields)
+        ? (parsed.collectFields as unknown[])
+            .map((item): CollectFieldSpec | null => {
+              if (typeof item === "string") {
+                const s = item.trim();
+                return s ? { key: s, label: s } : null;
+              }
+              if (item && typeof item === "object") {
+                const obj = item as Partial<CollectFieldSpec>;
+                const key = String(obj.key ?? "").trim();
+                const label = String(obj.label ?? "").trim() || key;
+                return key ? { key, label } : null;
+              }
+              return null;
+            })
+            .filter((x): x is CollectFieldSpec => x !== null)
+        : DEFAULT_PREFS.collectFields,
+      profileUpdate:
+        parsed.profileUpdate && typeof parsed.profileUpdate === "object"
+          ? {
+              ...DEFAULT_PROFILE_UPDATE_PREF,
+              ...parsed.profileUpdate,
+              enabled: Boolean(parsed.profileUpdate.enabled),
+              update_avatar:
+                parsed.profileUpdate.update_avatar === undefined ? true : Boolean(parsed.profileUpdate.update_avatar),
+              update_nickname:
+                parsed.profileUpdate.update_nickname === undefined
+                  ? true
+                  : Boolean(parsed.profileUpdate.update_nickname),
+              avatar_mode: parsed.profileUpdate.avatar_mode === "api" ? "api" : "pool",
+              nickname_mode:
+                parsed.profileUpdate.nickname_mode === "generate" ||
+                parsed.profileUpdate.nickname_mode === "custom_api"
+                  ? parsed.profileUpdate.nickname_mode
+                  : "pool",
+              cleanup_avatar:
+                parsed.profileUpdate.cleanup_avatar === undefined
+                  ? true
+                  : Boolean(parsed.profileUpdate.cleanup_avatar),
+            }
+          : DEFAULT_PROFILE_UPDATE_PREF,
       previewMaxSize: parsed.previewMaxSize ? String(parsed.previewMaxSize) : DEFAULT_PREFS.previewMaxSize,
       previewMaxFps: parsed.previewMaxFps ? String(parsed.previewMaxFps) : DEFAULT_PREFS.previewMaxFps,
       previewBitrate: parsed.previewBitrate !== undefined ? String(parsed.previewBitrate) : DEFAULT_PREFS.previewBitrate,
@@ -85,6 +179,9 @@ export function usePreferences(presets: ProviderPreset[]) {
   const [prefs, setPrefs] = useState<PreferencesState>(loadInitialPrefs);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
   const resolvedTheme = resolveTheme(prefs.themeMode, systemTheme);
+  const hadStoredPrefsRef = useRef<boolean>(hasSavedPrefsInStorage());
+  const userTouchedModelRef = useRef<boolean>(false);
+  const autoSelectedLocalRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -115,7 +212,33 @@ export function usePreferences(presets: ProviderPreset[]) {
   useEffect(() => {
     if (!presets.length) return;
     setPrefs((prev) => {
+      // On a fresh browser session (no stored prefs yet), prefer an auto-discovered local/env VLM preset.
+      if (!hadStoredPrefsRef.current && !userTouchedModelRef.current && !autoSelectedLocalRef.current) {
+        const discovered = presets.find((p) => p.source === "local_service" || p.source === "env");
+        if (discovered) {
+          autoSelectedLocalRef.current = true;
+          return {
+            ...prev,
+            provider: discovered.id,
+            baseUrl: discovered.base_url,
+            model: discovered.default_model,
+          };
+        }
+      }
+
       if (presets.some((p) => p.id === prev.provider)) return prev;
+
+      const byUrl = prev.baseUrl
+        ? presets.find((p) => normalizeUrl(p.base_url) === normalizeUrl(prev.baseUrl))
+        : undefined;
+      if (byUrl) {
+        return { ...prev, provider: byUrl.id };
+      }
+
+      if (prev.baseUrl.trim() && prev.model.trim()) {
+        return prev.provider === "custom" ? prev : { ...prev, provider: "custom" };
+      }
+
       const first = presets[0]!;
       return {
         ...prev,
@@ -127,11 +250,19 @@ export function usePreferences(presets: ProviderPreset[]) {
   }, [presets]);
 
   const updatePref = useCallback(<K extends keyof PreferencesState>(key: K, value: PreferencesState[K]) => {
+    if (key === "provider" || key === "model" || key === "baseUrl" || key === "apiKey") {
+      userTouchedModelRef.current = true;
+    }
     setPrefs((prev) => ({ ...prev, [key]: value }));
   }, []);
 
   const selectProvider = useCallback(
     (providerId: string) => {
+      userTouchedModelRef.current = true;
+      if (providerId === "custom") {
+        setPrefs((prev) => ({ ...prev, provider: "custom" }));
+        return;
+      }
       const preset = presets.find((p) => p.id === providerId);
       setPrefs((prev) => ({
         ...prev,

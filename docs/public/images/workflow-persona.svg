@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
+  <rect width="960" height="300" rx="8" fill="#ffffff" stroke="#dddddd" stroke-width="1.5"/>
+  <text x="32" y="38" font-size="18" font-weight="700" fill="#161616">评论人设 + 话术库 + 宣传意图智能融合原理</text>
+  <text x="32" y="60" font-size="13" fill="#525866">AI 会先阅读手机当前笔记/视频与热评区氛围，再按三种策略自动产出更像真人的自然评论</text>
+
+  <!-- Left Inputs -->
+  <rect x="36" y="88" width="236" height="52" rx="6" fill="#f2f3ff" stroke="#0052d9"/>
+  <text x="52" y="111" font-size="13" font-weight="700" fill="#0052d9">1. 人物风格（人设）</text>
+  <text x="52" y="130" font-size="11.5" fill="#525866">身份背景、语气口吻、互动准则</text>
+
+  <rect x="36" y="152" width="236" height="52" rx="6" fill="#fafbfd" stroke="#6f7686"/>
+  <text x="52" y="175" font-size="13" font-weight="700" fill="#161616">2. 评论话术库（可选）</text>
+  <text x="52" y="194" font-size="11.5" fill="#525866">精选常用评论素材，支持批量导入</text>
+
+  <rect x="36" y="216" width="236" height="52" rx="6" fill="#fff1e9" stroke="#954500"/>
+  <text x="52" y="239" font-size="13" font-weight="700" fill="#954500">3. 宣传 / 引导方向（可选）</text>
+  <text x="52" y="258" font-size="11.5" fill="#525866">本次想自然带出的卖点或关键词</text>
+
+  <!-- Merging lines -->
+  <path d="M 272 114 L 320 114 L 320 178 L 356 178" fill="none" stroke="#0052d9" stroke-width="2"/>
+  <line x1="272" y1="178" x2="356" y2="178" stroke="#6f7686" stroke-width="2"/>
+  <path d="M 272 242 L 320 242 L 320 178" fill="none" stroke="#954500" stroke-width="2"/>
+  <polygon points="354,172 364,178 354,184" fill="#0052d9"/>
+
+  <!-- Center Engine -->
+  <rect x="366" y="96" width="276" height="164" rx="6" fill="#fafbfd" stroke="#0052d9" stroke-width="2"/>
+  <text x="504" y="124" font-size="14.5" font-weight="700" fill="#161616" text-anchor="middle">三种评论策略</text>
+  <rect x="382" y="138" width="244" height="32" rx="4" fill="#e3f9e9"/>
+  <text x="392" y="158" font-size="12" font-weight="700" fill="#006c45">智能融合：<tspan font-weight="400" fill="#161616">参考话术库 + 结合屏幕改写</tspan></text>
+  <rect x="382" y="176" width="244" height="32" rx="4" fill="#f2f3ff"/>
+  <text x="392" y="196" font-size="12" font-weight="700" fill="#0052d9">纯 AI 现场写：<tspan font-weight="400" fill="#161616">完全根据内容现写</tspan></text>
+  <rect x="382" y="214" width="244" height="32" rx="4" fill="#f4f4f4"/>
+  <text x="392" y="234" font-size="12" font-weight="700" fill="#161616">仅从话术库选：<tspan font-weight="400" fill="#525866">严格挑选最贴合条</tspan></text>
+
+  <line x1="642" y1="178" x2="682" y2="178" stroke="#0052d9" stroke-width="2.5"/>
+  <polygon points="682,172 692,178 682,184" fill="#0052d9"/>
+
+  <!-- Right Output -->
+  <rect x="694" y="106" width="234" height="144" rx="6" fill="#e3f9e9" stroke="#2a6645" stroke-width="1.5"/>
+  <text x="811" y="136" font-size="14.5" font-weight="700" fill="#006c45" text-anchor="middle">自动完成输入并发送</text>
+  <text x="811" y="164" font-size="12" fill="#161616" text-anchor="middle">• 通过 ADBKeyBoard 输入中文</text>
+  <text x="811" y="186" font-size="12" fill="#161616" text-anchor="middle">• 自动统计每条话术使用次数</text>
+  <text x="811" y="208" font-size="12" fill="#161616" text-anchor="middle">• 避免重复刷同一句话</text>
+  <text x="811" y="232" font-size="11.5" font-weight="600" fill="#006c45" text-anchor="middle">更自然、低重复、不易触发风控</text>
+</svg>

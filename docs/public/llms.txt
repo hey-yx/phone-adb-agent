@@ -1,0 +1,31 @@
+# Phone ADB Agent
+
+> 基于 ADB + scrcpy 实时投屏 + 视觉大模型 (VLM) 的多设备 Android 手机自动化与实时控制台，使用 TypeScript + Elysia + React + Vite + Bun 构建。支持自然语言控屏、混合视觉定位（UIAutomator XML + 视觉）、多机同屏墙、应用分身、飞行模式换 IP、结构化数据采集、账号头像昵称自动更新与高风险安全拦截。
+
+- 在线文档首页: https://hey-yx.com/phoneagent/docs/
+- 完整文档语料 (llms-full.txt): https://hey-yx.com/phoneagent/docs/llms-full.txt
+- GitHub 仓库: https://github.com/hey-yx/phone-adb-agent
+- 支持平台: macOS, Windows, Linux (控制端) / Android (USB 调试或无线调试)
+- 核心技术栈: TypeScript, Bun, Elysia, React 19, Vite, scrcpy-server, WebCodecs, ADB, SQLite
+
+## 入门指南
+
+- [3 分钟快速上手 Phone ADB Agent](https://hey-yx.com/phoneagent/docs/guide/quickstart) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/quickstart.md)): 三步完成 Phone ADB Agent 初始化：通过 USB 或无线调试连接 Android 手机，配置云端或本地 Ollama 视觉大模型，用自然语言下发任务并实时查看 AI 操作轨迹。
+- [安装与环境准备](https://hey-yx.com/phoneagent/docs/guide/installation) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/installation.md)): 在 macOS、Windows 和 Linux 上安装 Bun、Android adb、scrcpy 与 ffmpeg，克隆并启动 Phone ADB Agent 服务，配置 API Key 与数据库环境变量。
+- [连接你的手机（USB 与无线调试）](https://hey-yx.com/phoneagent/docs/guide/connect-device) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/connect-device.md)): 指导如何通过 USB 数据线或 Android 11+ 无线调试配对码接入手机，包含小米 MIUI/HyperOS、OPPO ColorOS、vivo OriginOS 与华为鸿蒙模拟点击权限开启及 ADBKeyBoard 中文输入配置。
+- [配置 AI 视觉模型与运行模式](https://hey-yx.com/phoneagent/docs/guide/model-setup) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/model-setup.md)): 配置阿里云百炼（通义千问 VL）、智谱 GLM-4V、OpenAI 兼容中转或本机 Ollama / LM Studio / vLLM 视觉模型，并按场景在均衡推荐、极速模式与高精模式间一键切换。
+
+## 核心功能教程
+
+- [控制台与首个任务指南](https://hey-yx.com/phoneagent/docs/guide/first-task) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/first-task.md)): 熟悉 Phone ADB Agent 左右分栏控制台（实时投屏触控、画质切换、息屏唤醒、执行轨迹审计），掌握编写高精度自然语言手机自动化指令及保存任务模板的技巧。
+- [循环任务与自动换 IP 教程](https://hey-yx.com/phoneagent/docs/guide/loop-and-ip) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/loop-and-ip.md)): 配置单次执行、指定轮数或无限循环调度与轮间等待时间，利用 USB 连接手机开关飞行模式自动切换移动流量公网 IP，并在历史记录中审计每次 IP 变更。
+- [结构化数据采集与 CSV / JSON 导出](https://hey-yx.com/phoneagent/docs/guide/data-collection) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/data-collection.md)): 通过自定义采集字段模板（英文键名与中文显示标签）规范 AI 从手机页面提取的数据结构，持久化存储到 SQLite，并支持格式化阅读、一键复制与 CSV / JSON 导出。
+- [人设与评论话术库管理](https://hey-yx.com/phoneagent/docs/guide/personas) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/personas.md)): 为不同手机账号定制人物风格、口吻准则与引导意图，批量导入带权重和场景标签的评论话术库，并在智能融合、纯 AI 现场写与仅从话术库选三种策略间灵活切换。
+- [账号资料自动更新（头像池与昵称池）](https://hey-yx.com/phoneagent/docs/guide/profile-assets) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/profile-assets.md)): 使用 Phone ADB Agent 内置资料素材库批量管理头像池（DiceBear 离线插画、Picsum 实拍、RoboHash 猫咪、自定义 API 与本地上传）和抖音/小红书素人昵称池，在任务启动前自动去 EXIF 哈希抖动、ADB 推机置顶相册首位并注入目标昵称。
+- [多机同屏墙与应用分身控制](https://hey-yx.com/phoneagent/docs/guide/multi-device) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/multi-device.md)): 使用 540p 低带宽多机同屏墙同时监控多台 Android 手机运行状态，一键批量下发任务至空闲设备，并通过 --user 用户空间精准启动微信、小红书或抖音多开分身。
+
+## 架构对比与排障
+
+- [架构原理与方案对比](https://hey-yx.com/phoneagent/docs/guide/architecture-comparison) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/architecture-comparison.md)): 深入解析 Phone ADB Agent 的 scrcpy + UIAutomator + VLM 混合架构原理，并与 Appium、Auto.js、Airtest 对比定位方式、实测延迟、中文输入与私有化模型能力。
+- [安全护栏与防卡死熔断机制](https://hey-yx.com/phoneagent/docs/guide/safety) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/safety.md)): 了解 Phone ADB Agent 的高风险敏感操作拦截（支付、转账、删除、密码验证码暂停确认与语义防误报过滤）及最大步数、超时上限、同屏指纹死循环熔断与紧急停止保护。
+- [常见问题与 ROM 排障指南](https://hey-yx.com/phoneagent/docs/guide/faq) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/faq.md)): 解决国产 Android 手机能投屏但 AI 无法模拟点击（小米、OPPO、vivo、华为权限）、ADB 无法输入中文、误选纯文本模型报错、scrcpy 码率与画质对 AI 识图的影响及无线卡顿排障。

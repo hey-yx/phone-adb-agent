@@ -682,7 +682,7 @@ export function createDeviceRoutes(
             sendControlStatus();
           }
         } catch {
-          subState.closed = true;
+          disposeWsSub(wsKey);
           try {
             ws.close();
           } catch {

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
+  <rect width="960" height="340" rx="8" fill="#ffffff" stroke="#dddddd" stroke-width="1.5"/>
+  <text x="32" y="38" font-size="18" font-weight="700" fill="#161616">Android 手机开启「USB 调试」三步示意图</text>
+  <text x="32" y="60" font-size="13" fill="#525866">不同品牌手机菜单名称略有差异，核心步骤一致：连点版本号 → 打开 USB 调试 → 连接电脑点允许</text>
+
+  <!-- Phone 1 -->
+  <rect x="44" y="84" width="248" height="224" rx="14" fill="#fafbfd" stroke="#525866" stroke-width="2"/>
+  <rect x="132" y="94" width="72" height="5" rx="2.5" fill="#c6c6c6"/>
+  <circle cx="72" cy="122" r="12" fill="#0052d9"/>
+  <text x="72" y="127" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+  <text x="92" y="127" font-size="14" font-weight="700" fill="#161616">开启开发者模式</text>
+  <rect x="60" y="146" width="216" height="142" rx="4" fill="#ffffff" stroke="#dddddd"/>
+  <text x="74" y="170" font-size="12" fill="#525866">设置 → 关于手机</text>
+  <line x1="72" y1="182" x2="264" y2="182" stroke="#e8e8e8"/>
+  <text x="74" y="204" font-size="12" fill="#161616">设备名称：Android Phone</text>
+  <rect x="70" y="216" width="196" height="36" rx="4" fill="#f2f3ff" stroke="#0052d9" stroke-width="1.5"/>
+  <text x="80" y="238" font-size="12.5" font-weight="700" fill="#0052d9">版本号（连续点击 7 次）</text>
+  <text x="74" y="274" font-size="11.5" fill="#006c45">提示“您已处于开发者模式”即可</text>
+
+  <!-- Arrow 1->2 -->
+  <line x1="302" y1="196" x2="338" y2="196" stroke="#0052d9" stroke-width="2.5"/>
+  <polygon points="338,190 348,196 338,202" fill="#0052d9"/>
+
+  <!-- Phone 2 -->
+  <rect x="356" y="84" width="248" height="224" rx="14" fill="#fafbfd" stroke="#525866" stroke-width="2"/>
+  <rect x="444" y="94" width="72" height="5" rx="2.5" fill="#c6c6c6"/>
+  <circle cx="384" cy="122" r="12" fill="#0052d9"/>
+  <text x="384" y="127" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+  <text x="404" y="127" font-size="14" font-weight="700" fill="#161616">打开 USB 调试开关</text>
+  <rect x="372" y="146" width="216" height="142" rx="4" fill="#ffffff" stroke="#dddddd"/>
+  <text x="386" y="170" font-size="12" fill="#525866">系统 / 更多设置 → 开发者选项</text>
+  <line x1="384" y1="182" x2="576" y2="182" stroke="#e8e8e8"/>
+  <rect x="382" y="194" width="196" height="36" rx="4" fill="#f2f3ff" stroke="#0052d9" stroke-width="1.5"/>
+  <text x="392" y="216" font-size="12.5" font-weight="700" fill="#0052d9">USB 调试</text>
+  <rect x="536" y="203" width="32" height="18" rx="9" fill="#0052d9"/>
+  <circle cx="559" cy="212" r="7" fill="#ffffff"/>
+  <text x="386" y="252" font-size="11.5" fill="#954500">小米需额外开「USB 调试(安全设置)」</text>
+  <text x="386" y="272" font-size="11.5" fill="#954500">OPPO 需开启「禁止权限监控」</text>
+
+  <!-- Arrow 2->3 -->
+  <line x1="614" y1="196" x2="650" y2="196" stroke="#0052d9" stroke-width="2.5"/>
+  <polygon points="650,190 660,196 650,202" fill="#0052d9"/>
+
+  <!-- Phone 3 -->
+  <rect x="668" y="84" width="248" height="224" rx="14" fill="#fafbfd" stroke="#525866" stroke-width="2"/>
+  <rect x="756" y="94" width="72" height="5" rx="2.5" fill="#c6c6c6"/>
+  <circle cx="696" cy="122" r="12" fill="#0052d9"/>
+  <text x="696" y="127" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+  <text x="716" y="127" font-size="14" font-weight="700" fill="#161616">授权这台电脑调试</text>
+  <rect x="684" y="146" width="216" height="142" rx="4" fill="#ffffff" stroke="#dddddd"/>
+  <text x="698" y="172" font-size="12.5" font-weight="700" fill="#161616">允许 USB 调试吗？</text>
+  <text x="698" y="194" font-size="11.5" fill="#525866">插上数据线后手机弹出授权窗：</text>
+  <rect x="698" y="208" width="14" height="14" rx="2" fill="#0052d9"/>
+  <polyline points="701,215 704,218 709,212" fill="none" stroke="#ffffff" stroke-width="1.8"/>
+  <text x="720" y="220" font-size="12" font-weight="600" fill="#161616">一律允许使用这台计算机调试</text>
+  <rect x="792" y="242" width="90" height="30" rx="4" fill="#0052d9"/>
+  <text x="837" y="262" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">允许</text>
+</svg>

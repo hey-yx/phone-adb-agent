@@ -1,22 +1,15 @@
 import type { KeyboardEvent } from "react";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
-import type { DeviceInfo, DeviceRunSummary, LoopMode, ResolvedTheme, TabId, ThemeMode } from "../types";
+import type { DeviceInfo, DeviceRunSummary, ResolvedTheme, TabId, ThemeMode } from "../types";
 
 interface ShellHeaderProps {
   activeTab: TabId;
   onSwitchTab: (tab: TabId) => void;
   devices: DeviceInfo[];
-  collectedTotal: number;
   selectedSerial: string;
   onSelectDevice: (serial: string) => void;
   onRefreshDevices: () => void;
   refreshingDevices: boolean;
-  running: boolean;
-  waitingConfirm: boolean;
-  loopMode: LoopMode;
-  currentRound: number;
-  targetRounds: number;
-  currentStep: number;
   runsBySerial?: Record<string, DeviceRunSummary>;
   themeMode: ThemeMode;
   resolvedTheme: ResolvedTheme;
@@ -26,26 +19,22 @@ interface ShellHeaderProps {
 const TABS: Array<{ id: TabId; domId: string; panelId: string; label: string }> = [
   { id: "console", domId: "tabConsole", panelId: "panelConsole", label: "控制台" },
   { id: "devices", domId: "tabDevices", panelId: "panelDevices", label: "设备管理" },
-  { id: "settings", domId: "tabSettings", panelId: "panelSettings", label: "模型安全" },
-  { id: "history", domId: "tabHistory", panelId: "panelHistory", label: "历史模板" },
-  { id: "collected", domId: "tabCollected", panelId: "panelCollected", label: "采集数据" },
+  { id: "settings", domId: "tabSettings", panelId: "panelSettings", label: "模型设置" },
+  { id: "templates", domId: "tabTemplates", panelId: "panelTemplates", label: "任务模板" },
+  { id: "personas", domId: "tabPersonas", panelId: "panelPersonas", label: "人设评论" },
+  { id: "history", domId: "tabHistory", panelId: "panelHistory", label: "历史记录" },
 ];
+
+const THEME_CYCLE: ThemeMode[] = ["system", "light", "dark"];
 
 export function ShellHeader({
   activeTab,
   onSwitchTab,
   devices,
-  collectedTotal,
   selectedSerial,
   onSelectDevice,
   onRefreshDevices,
   refreshingDevices,
-  running,
-  waitingConfirm,
-  loopMode,
-  currentRound,
-  targetRounds,
-  currentStep,
   runsBySerial,
   themeMode,
   resolvedTheme,
@@ -53,13 +42,7 @@ export function ShellHeader({
 }: ShellHeaderProps) {
   const { listRef, indicatorRef, itemRefs } = useSlidingIndicator<TabId>(activeTab, true, [
     devices.length,
-    collectedTotal,
   ]);
-  const allRunValues = runsBySerial ? Object.values(runsBySerial) : [];
-  const activeRunCount = runsBySerial ? allRunValues.filter((r) => r.running).length : running ? 1 : 0;
-  const bgWaitingCount = runsBySerial
-    ? allRunValues.filter((r) => r.waiting_confirm && r.serial !== selectedSerial).length
-    : 0;
 
   const handleTabsKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     const idx = TABS.findIndex((t) => t.id === activeTab);
@@ -75,27 +58,13 @@ export function ShellHeader({
     itemRefs.current[next.id]?.focus();
   };
 
-  let statusClass = "shell-status tabular";
-  let statusText = "空闲";
-  if (waitingConfirm) {
-    statusClass += " confirm";
-    statusText = "需人工确认";
-  } else if (bgWaitingCount > 0) {
-    statusClass += " confirm";
-    statusText = `后台待确认 (${bgWaitingCount} 台)`;
-  } else if (running) {
-    statusClass += " running";
-    const rLabel =
-      loopMode !== "once"
-        ? targetRounds === 0
-          ? `第 ${currentRound} 轮 / `
-          : `第 ${currentRound}/${targetRounds} 轮 / `
-        : "";
-    statusText = activeRunCount > 1 ? `运行中 (${activeRunCount} 台)：${rLabel}${currentStep} 步` : `运行中：${rLabel}${currentStep} 步`;
-  } else if (activeRunCount > 0) {
-    statusClass += " running";
-    statusText = `后台运行中 (${activeRunCount} 台)`;
-  }
+  const nextThemeMode = THEME_CYCLE[(THEME_CYCLE.indexOf(themeMode) + 1) % THEME_CYCLE.length]!;
+  const themeTooltip =
+    themeMode === "system"
+      ? `主题：跟随系统（当前为${resolvedTheme === "dark" ? "暗色" : "亮色"}），点击切换`
+      : themeMode === "light"
+        ? "主题：亮色，点击切换"
+        : "主题：暗色，点击切换";
 
   return (
     <header className="bx-shell">
@@ -103,9 +72,24 @@ export function ShellHeader({
         <div className="bx-shell-left">
           <div className="bx-brand">
             <span className="bx-brand-mark" aria-hidden="true">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="square">
-                <rect x="6" y="2" width="12" height="20" />
-                <line x1="12" y1="18" x2="12.01" y2="18" />
+              <svg width="22" height="22" viewBox="0 0 64 64" fill="none">
+                <defs>
+                  <linearGradient id="shellBrandGrad" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#0b63f6" />
+                    <stop offset="100%" stopColor="#003cab" />
+                  </linearGradient>
+                </defs>
+                <rect x="2" y="2" width="60" height="60" rx="12" fill="url(#shellBrandGrad)" />
+                <rect x="17" y="10" width="30" height="44" rx="4.5" fill="#ffffff" />
+                <rect x="20.5" y="14.5" width="23" height="33" rx="2" fill="#0f172a" />
+                <g stroke="#78a9ff" strokeWidth="2.5" strokeLinecap="square">
+                  <path d="M24 23 V18.5 H28.5" />
+                  <path d="M35.5 18.5 H40 V23" />
+                  <path d="M24 39 V43.5 H28.5" />
+                  <path d="M35.5 43.5 H40 V39" />
+                </g>
+                <circle cx="32" cy="31" r="6" stroke="#4589ff" strokeWidth="2" />
+                <circle cx="32" cy="31" r="3" fill="#ffffff" />
               </svg>
             </span>
             <span>Phone ADB Agent</span>
@@ -134,17 +118,12 @@ export function ShellHeader({
                     {devices.filter((d) => d.state === "device").length}
                   </span>
                 )}
-                {t.id === "collected" && collectedTotal > 0 && (
-                  <span className="shell-tab-count tabular" id="collectedCountBadge">
-                    {collectedTotal}
-                  </span>
-                )}
               </button>
             ))}
           </nav>
         </div>
 
-        <div className="bx-shell-right" role="region" aria-label="设备选择与运行态">
+        <div className="bx-shell-right" role="region" aria-label="设备选择与快捷操作">
           <select
             id="deviceSelect"
             className="shell-select"
@@ -194,31 +173,35 @@ export function ShellHeader({
             </svg>
             <span>刷新</span>
           </button>
-          <div className="shell-theme-switcher" role="group" aria-label="界面主题模式">
-            <button
-              type="button"
-              id="themeModeSystemBtn"
-              className="shell-theme-btn"
-              aria-pressed={themeMode === "system"}
-              aria-label="跟随系统主题"
-              title={`跟随系统（当前：${resolvedTheme === "dark" ? "暗色" : "亮色"}）`}
-              onClick={() => onChangeThemeMode("system")}
-            >
+          <a
+            href="/docs/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="shell-btn shell-docs-link"
+            id="docsLinkBtn"
+            title="打开图文使用教程"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true">
+              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+            </svg>
+            <span>使用教程</span>
+          </a>
+          <button
+            type="button"
+            id="themeCycleBtn"
+            className="shell-btn shell-theme-cycle-btn"
+            aria-label={themeTooltip}
+            title={themeTooltip}
+            onClick={() => onChangeThemeMode(nextThemeMode)}
+          >
+            {themeMode === "system" ? (
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true">
                 <rect x="2" y="3" width="20" height="14" />
                 <line x1="8" y1="21" x2="16" y2="21" />
                 <line x1="12" y1="17" x2="12" y2="21" />
               </svg>
-            </button>
-            <button
-              type="button"
-              id="themeModeLightBtn"
-              className="shell-theme-btn"
-              aria-pressed={themeMode === "light"}
-              aria-label="亮色模式"
-              title="亮色模式"
-              onClick={() => onChangeThemeMode("light")}
-            >
+            ) : themeMode === "light" ? (
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true">
                 <circle cx="12" cy="12" r="4" />
                 <line x1="12" y1="2" x2="12" y2="5" />
@@ -230,29 +213,12 @@ export function ShellHeader({
                 <line x1="4.93" y1="19.07" x2="7.05" y2="16.95" />
                 <line x1="16.95" y1="7.05" x2="19.07" y2="4.93" />
               </svg>
-            </button>
-            <button
-              type="button"
-              id="themeModeDarkBtn"
-              className="shell-theme-btn"
-              aria-pressed={themeMode === "dark"}
-              aria-label="暗色模式"
-              title="暗色模式"
-              onClick={() => onChangeThemeMode("dark")}
-            >
+            ) : (
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true">
                 <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
               </svg>
-            </button>
-          </div>
-          <span id="runStatus" className={statusClass}>
-            {(running || waitingConfirm || bgWaitingCount > 0) && (
-              <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                <circle cx="8" cy="8" r="5" />
-              </svg>
             )}
-            <span>{statusText}</span>
-          </span>
+          </button>
         </div>
       </div>
     </header>

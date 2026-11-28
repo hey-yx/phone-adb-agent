@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 290" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
+  <rect width="960" height="290" rx="8" fill="#ffffff" stroke="#dddddd" stroke-width="1.5"/>
+  <text x="32" y="38" font-size="18" font-weight="700" fill="#161616">多轮循环任务 + 飞行模式自动换 IP 工作流</text>
+  <text x="32" y="60" font-size="13" fill="#525866">在控制台点击「循环执行」展开设置即可启用，适合批量采集、多轮刷流与防风控场景</text>
+
+  <!-- Node 1 -->
+  <rect x="36" y="96" width="188" height="106" rx="6" fill="#f2f3ff" stroke="#0052d9" stroke-width="1.5"/>
+  <text x="130" y="126" font-size="14" font-weight="700" fill="#0052d9" text-anchor="middle">第 N 轮开始</text>
+  <text x="130" y="150" font-size="12" fill="#161616" text-anchor="middle">AI 视觉识别当前屏幕</text>
+  <text x="130" y="170" font-size="12" fill="#525866" text-anchor="middle">执行点击 / 滑动 / 采集</text>
+  <text x="130" y="190" font-size="11.5" fill="#525866" text-anchor="middle">直至本轮 finish</text>
+
+  <line x1="224" y1="149" x2="262" y2="149" stroke="#0052d9" stroke-width="2"/>
+  <polygon points="262,144 272,149 262,154" fill="#0052d9"/>
+
+  <!-- Node 2 -->
+  <rect x="274" y="96" width="188" height="106" rx="6" fill="#fafbfd" stroke="#dddddd" stroke-width="1.5"/>
+  <text x="368" y="126" font-size="14" font-weight="700" fill="#161616" text-anchor="middle">轮间等待（防频控）</text>
+  <text x="368" y="152" font-size="12" fill="#525866" text-anchor="middle">按「每轮间隔 (秒)」</text>
+  <text x="368" y="172" font-size="12" fill="#525866" text-anchor="middle">自动停顿冷却</text>
+
+  <line x1="462" y1="149" x2="500" y2="149" stroke="#0052d9" stroke-width="2"/>
+  <polygon points="500,144 510,149 500,154" fill="#0052d9"/>
+
+  <!-- Node 3 -->
+  <rect x="512" y="96" width="202" height="106" rx="6" fill="#fff1e9" stroke="#954500" stroke-width="1.5"/>
+  <text x="613" y="126" font-size="14" font-weight="700" fill="#954500" text-anchor="middle">检查是否需要换 IP</text>
+  <text x="613" y="150" font-size="12" fill="#161616" text-anchor="middle">每 N 轮触发开关飞行模式</text>
+  <text x="613" y="170" font-size="12" fill="#525866" text-anchor="middle">重连移动网络获取新出口 IP</text>
+  <text x="613" y="190" font-size="11.5" fill="#954500" text-anchor="middle">并写入「历史 → 设备与 IP」</text>
+
+  <line x1="714" y1="149" x2="752" y2="149" stroke="#0052d9" stroke-width="2"/>
+  <polygon points="752,144 762,149 752,154" fill="#0052d9"/>
+
+  <!-- Node 4 -->
+  <rect x="764" y="96" width="164" height="106" rx="6" fill="#e3f9e9" stroke="#006c45" stroke-width="1.5"/>
+  <text x="846" y="126" font-size="14" font-weight="700" fill="#006c45" text-anchor="middle">进入下一轮 / 结束</text>
+  <text x="846" y="152" font-size="12" fill="#161616" text-anchor="middle">达到总轮数或点击</text>
+  <text x="846" y="172" font-size="12" fill="#161616" text-anchor="middle">「停止」即安全收尾</text>
+
+  <!-- Loopback arrow -->
+  <path d="M 846 202 L 846 244 L 130 244 L 130 210" fill="none" stroke="#6f7686" stroke-width="2" stroke-dasharray="5 4"/>
+  <polygon points="125,212 130,202 135,212" fill="#6f7686"/>
+  <rect x="370" y="230" width="236" height="26" rx="13" fill="#f4f4f4" stroke="#dddddd"/>
+  <text x="488" y="247" font-size="12" font-weight="600" fill="#525866" text-anchor="middle">无限循环 / 未达总轮数 → 重置本轮步数继续</text>
+</svg>

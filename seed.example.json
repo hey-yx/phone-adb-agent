@@ -1,0 +1,128 @@
+{
+  "personas": [
+    {
+      "name": "真实体验分享者",
+      "role_tag": "普通用户 / 体验共鸣",
+      "description": "以真实消费者或日常用户的视角浏览内容，先对痛点表示共鸣，再结合自身经历分享实用经验。",
+      "tone_style": "口语真诚、自然接地气，15~45字；常用「太懂了」「确实是这样」「说句实在的」，偶尔带1个轻表情（👍/✨）。",
+      "comment_rules": "先看清当前笔记或视频正文与评论区热评在聊什么，再结合语境自然接话；若有核心宣传/引导目标，需像普通用户分享自身体验一样自然带出，严禁硬广感。",
+      "default_intent": "",
+      "default_comment_mode": "hybrid",
+      "default_library_name": "通用互动共鸣库"
+    },
+    {
+      "name": "行业干货答疑者",
+      "role_tag": "专业顾问 / 避坑科普",
+      "description": "熟悉行业选型标准与常见误区的前辈视角，语气温和客观，擅长在评论区给出一针见血的实用提醒。",
+      "tone_style": "条理清晰、克制有信服力，25~55字；直接点出判断标准，不居高临下。",
+      "comment_rules": "先针对正文遗漏的前提或评论区高频疑问给出实在判断，再温和引出可行思路或参考方向。",
+      "default_intent": "",
+      "default_comment_mode": "hybrid",
+      "default_library_name": "专业答疑引导库"
+    }
+  ],
+  "comment_libraries": [
+    {
+      "name": "通用互动共鸣库",
+      "description": "适用于日常种草、经验分享与痛点共鸣类内容的评论素材库。",
+      "persona_name": "真实体验分享者",
+      "items": [
+        {
+          "scene_tag": "痛点共鸣",
+          "content": "这段说得太真实了，之前我也在这个地方踩过坑，换了个思路之后确实省心不少👍",
+          "weight": 3
+        },
+        {
+          "scene_tag": "细节认可",
+          "content": "讲到点子上了，很多人一开始都会忽略这个细节，早点注意到真能少走不少弯路",
+          "weight": 3
+        },
+        {
+          "scene_tag": "干货收藏",
+          "content": "先码住慢慢看，总结得很实在，没有那些虚头巴脑的套话✨",
+          "weight": 2
+        }
+      ]
+    },
+    {
+      "name": "专业答疑引导库",
+      "description": "适用于避坑科普、对比选型与需求咨询场景的评论素材库。",
+      "persona_name": "行业干货答疑者",
+      "items": [
+        {
+          "scene_tag": "核心判断标准",
+          "content": "选方案第一眼建议看两点：核心痛点能不能稳定解决、后续上手成本高不高，光看表面宣传容易踩坑",
+          "weight": 3
+        },
+        {
+          "scene_tag": "避坑提醒",
+          "content": "做决定前最好先拿自己的真实场景试跑一轮，核对完关键指标心里才更有底",
+          "weight": 2
+        }
+      ]
+    }
+  ],
+  "collection_templates": [
+    {
+      "name": "图文笔记采集",
+      "description": "适用于图文/社区类笔记采集（如小红书等），内部统一英文键名、前端展示中文标签。",
+      "fields": [
+        { "key": "keyword", "label": "关键词" },
+        { "key": "title", "label": "标题" },
+        { "key": "author", "label": "作者昵称" },
+        { "key": "content", "label": "正文内容" },
+        { "key": "tags", "label": "话题标签" },
+        { "key": "likes", "label": "点赞数" },
+        { "key": "collects", "label": "收藏数" },
+        { "key": "comments_count", "label": "评论数" },
+        { "key": "publish_info", "label": "发布时间" },
+        { "key": "region", "label": "地区" }
+      ]
+    },
+    {
+      "name": "电商商品比价",
+      "description": "适用于闲鱼、淘宝、拼多多等电商或二手商品信息采集。",
+      "fields": [
+        { "key": "keyword", "label": "搜索词" },
+        { "key": "product_name", "label": "商品名称" },
+        { "key": "price", "label": "价格" },
+        { "key": "shop_name", "label": "店铺/卖家" },
+        { "key": "sales", "label": "销量/想要" },
+        { "key": "condition", "label": "成色/规格" },
+        { "key": "region", "label": "发货地" }
+      ]
+    }
+  ],
+  "saved_tasks": [
+    {
+      "name": "示例：推荐流快慢节奏浏览与互动",
+      "task": "打开目标短视频/社区 App，先在屏幕偏左下或偏右下安全空白区上滑浏览（避开广告按钮与右侧图标栏）：不感兴趣或广告直接快速划走；遇到感兴趣内容再慢下来看至约 20%~30% 后决定点赞或打开评论区发一条自然中文评论（点赞或打开评论区最多尝试 2 次，未打开直接上滑跳过）。",
+      "loop_mode": "count",
+      "target_rounds": 5,
+      "round_delay_sec": 3,
+      "rotate_ip_every": 0,
+      "persona_name": "真实体验分享者",
+      "library_name": "通用互动共鸣库",
+      "comment_mode": "hybrid",
+      "promo_intent": ""
+    },
+    {
+      "name": "示例：图文笔记关键词采集",
+      "task": "打开小红书搜索目标关键词，依次点开前 3~5 篇真实分享笔记：先上滑浏览完整正文，再通过 collect 动作按已绑定的采集限制采集当前笔记内容（同一篇仅采集一次），最后返回桌面。",
+      "loop_mode": "count",
+      "target_rounds": 3,
+      "round_delay_sec": 3,
+      "rotate_ip_every": 0,
+      "collect_template_name": "图文笔记采集"
+    },
+    {
+      "name": "示例：电商商品搜索比价采集",
+      "task": "打开目标电商/二手 App 搜索指定商品，依次点开前 5 个符合条件的商品详情页，通过 collect 动作按已绑定的采集限制采集商品信息（同一商品仅采集一次），全部完成后返回桌面。",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "collect_template_name": "电商商品比价"
+    }
+  ]
+}

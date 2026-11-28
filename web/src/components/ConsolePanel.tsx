@@ -1,16 +1,26 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { fmtLoopMode } from "../api/client";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { fmtLoopMode, isLoopbackBaseUrl } from "../api/client";
 import type {
   AgentEvent,
   AndroidUserInfo,
+  AvatarProviderId,
+  AvatarProviderMeta,
+  CollectionTemplateRecord,
+  CommentLibraryRecord,
+  CommentMode,
   DeviceInfo,
   DeviceRunSummary,
   LoopMode,
+  NicknameStyleId,
+  NicknameStyleMeta,
+  PersonaRecord,
   PreferencesState,
   SavedTaskRecord,
   TabId,
   TraceFilter,
 } from "../types";
+import { BaseModal, useModalPresence } from "./BaseModal";
+import { CollectFieldsEditor } from "./CollectFieldsEditor";
 import { TraceRow } from "./TraceRow";
 
 interface ConsolePanelProps {
@@ -26,6 +36,14 @@ interface ConsolePanelProps {
   runsBySerial: Record<string, DeviceRunSummary>;
   onSelectDevice: (serial: string) => void;
   savedTasks: SavedTaskRecord[];
+  collectTemplates: CollectionTemplateRecord[];
+  avatarProviders: AvatarProviderMeta[];
+  nicknameStyles: NicknameStyleMeta[];
+  personas: PersonaRecord[];
+  libraries: CommentLibraryRecord[];
+  onSelectPersona: (personaId: string) => void;
+  onManageCollectTemplates: () => void;
+  onManageProfileAssets: () => void;
   running: boolean;
   waitingConfirm: boolean;
   confirmMessage: string;
@@ -48,7 +66,17 @@ interface ConsolePanelProps {
   onClearLogs: () => void;
   onSwitchTab: (tab: TabId) => void;
   onFocusApiKey: () => void;
+  profilePulseSeq?: number;
+  appliedTemplateId?: string;
 }
+
+type DrawerKey = "loop" | "persona" | "collect" | "profile" | "multiapp";
+
+const STARTER_EXAMPLES = [
+  "打开系统设置查看网络状态",
+  "打开小红书搜索「露营灯」，浏览前 3 篇笔记并采集标题和点赞数",
+  "打开抖音刷 5 条推荐视频，遇到喜欢的点个赞",
+];
 
 export function ConsolePanel({
   visible,
@@ -63,6 +91,14 @@ export function ConsolePanel({
   runsBySerial,
   onSelectDevice,
   savedTasks,
+  collectTemplates,
+  avatarProviders,
+  nicknameStyles,
+  personas,
+  libraries,
+  onSelectPersona,
+  onManageCollectTemplates,
+  onManageProfileAssets,
   running,
   waitingConfirm,
   confirmMessage,
@@ -85,99 +121,39 @@ export function ConsolePanel({
   onClearLogs,
   onSwitchTab,
   onFocusApiKey,
+  profilePulseSeq = 0,
+  appliedTemplateId = "",
 }: ConsolePanelProps) {
   const [traceFilter, setTraceFilter] = useState<TraceFilter>("all");
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [taskError, setTaskError] = useState("");
   const [shakeTask, setShakeTask] = useState(false);
-  const [tipPhase, setTipPhase] = useState<"closed" | "open" | "closing">("closed");
-  const [popoverShiftX, setPopoverShiftX] = useState(0);
-  const multiAppAnchorRef = useRef<HTMLDivElement | null>(null);
-  const multiAppPopoverRef = useRef<HTMLDivElement | null>(null);
-  const tipCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const closeMultiAppTip = useCallback(() => {
-    if (tipCloseTimerRef.current) {
-      clearTimeout(tipCloseTimerRef.current);
-      tipCloseTimerRef.current = null;
-    }
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) {
-      setTipPhase("closed");
-      return;
-    }
-    setTipPhase((prev) => (prev === "closed" ? "closed" : "closing"));
-    tipCloseTimerRef.current = setTimeout(() => {
-      tipCloseTimerRef.current = null;
-      setTipPhase("closed");
-    }, 180);
-  }, []);
-
-  const openMultiAppTip = useCallback(() => {
-    if (tipCloseTimerRef.current) {
-      clearTimeout(tipCloseTimerRef.current);
-      tipCloseTimerRef.current = null;
-    }
-    setPopoverShiftX(0);
-    setTipPhase("open");
-  }, []);
-
-  const toggleMultiAppTip = () => {
-    if (tipPhase === "open") closeMultiAppTip();
-    else openMultiAppTip();
-  };
+  const [showCustomCollectFields, setShowCustomCollectFields] = useState(false);
+  const [openDrawer, setOpenDrawer] = useState<DrawerKey | null>(null);
+  const [profileAttention, setProfileAttention] = useState(false);
+  const { rendered: renderedDrawerModal, phase: drawerModalPhase } = useModalPresence(openDrawer);
 
   useEffect(() => {
-    return () => {
-      if (tipCloseTimerRef.current) clearTimeout(tipCloseTimerRef.current);
-    };
-  }, []);
+    if (prefs.collectTemplateId && prefs.collectFields.length === 0) {
+      setShowCustomCollectFields(false);
+    }
+  }, [prefs.collectTemplateId, prefs.collectFields.length]);
 
   useEffect(() => {
-    if (deviceUsers.length <= 1 && tipPhase !== "closed") {
-      if (tipCloseTimerRef.current) {
-        clearTimeout(tipCloseTimerRef.current);
-        tipCloseTimerRef.current = null;
-      }
-      setTipPhase("closed");
+    if (!appliedTemplateId) return;
+    const match = savedTasks.find((t) => String(t.id) === appliedTemplateId);
+    if (match && match.task === prefs.taskInput) {
+      setSelectedTemplateId(appliedTemplateId);
     }
-  }, [deviceUsers.length, tipPhase]);
+  }, [appliedTemplateId, savedTasks, prefs.taskInput]);
 
   useEffect(() => {
-    if (tipPhase !== "open") return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (!multiAppAnchorRef.current?.contains(e.target as Node)) {
-        closeMultiAppTip();
-      }
-    };
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        closeMultiAppTip();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [tipPhase, closeMultiAppTip]);
-
-  useLayoutEffect(() => {
-    if (tipPhase !== "open" || !multiAppPopoverRef.current) return;
-    const rect = multiAppPopoverRef.current.getBoundingClientRect();
-    let dx = 0;
-    if (rect.left < 16) {
-      dx = 16 - rect.left;
-    } else if (rect.right > window.innerWidth - 16) {
-      dx = window.innerWidth - 16 - rect.right;
+    if (!selectedTemplateId) return;
+    const match = savedTasks.find((t) => String(t.id) === selectedTemplateId);
+    if (!match || match.task !== prefs.taskInput) {
+      setSelectedTemplateId("");
     }
-    if (dx !== 0) setPopoverShiftX(dx);
-  }, [tipPhase]);
+  }, [selectedTemplateId, savedTasks, prefs.taskInput]);
 
   const triggerTaskError = (msg: string) => {
     setTaskError(msg);
@@ -186,9 +162,8 @@ export function ConsolePanel({
     setTimeout(() => setShakeTask(false), 280);
   };
 
-  const maxStepsNum = Math.max(1, Number(prefs.maxSteps) || 150);
-  const maxDurNum = Number(prefs.maxDuration ?? 600);
   const targetRoundsNum = Math.max(1, Number(prefs.targetRounds) || 10);
+  const rotateIpNum = Math.max(0, Number(prefs.rotateIpEvery) || 0);
 
   let roundMetaText = "单次模式";
   if (running && currentRound > 0 && currentLoopMode !== "once") {
@@ -201,8 +176,11 @@ export function ConsolePanel({
   }
 
   const typedKey = Boolean(prefs.apiKey.trim());
-  const keyBadgeText = typedKey ? "Key 已填写" : hasEnvApiKey ? "服务端 Key" : "未配置 Key";
-  const keyBadgeClass = `status-pill-btn ${typedKey || hasEnvApiKey ? "is-ready" : "is-missing"}`;
+  const localLoopback = isLoopbackBaseUrl(prefs.baseUrl);
+  const keyReady = typedKey || hasEnvApiKey || localLoopback;
+  const modelName = prefs.model.trim() || "未选模型";
+  const modelPillText = keyReady ? modelName : `${modelName} · 未配 Key`;
+  const modelPillClass = `status-pill-btn ${keyReady ? "is-ready" : "is-missing"}`;
 
   const filteredEvents = events.filter((ev) => {
     if (traceFilter === "all") return true;
@@ -217,6 +195,100 @@ export function ConsolePanel({
     (r) => r.waiting_confirm && r.serial !== selectedSerial,
   );
   const showBgConfirmBanner = !waitingConfirm && bgWaitingDevices.length > 0;
+
+  const activePersona = personas.find((p) => String(p.id) === prefs.personaId) ?? null;
+  const activeLibrary = libraries.find((l) => String(l.id) === prefs.libraryId) ?? null;
+  const activeCollectTemplate =
+    collectTemplates.find((t) => String(t.id) === prefs.collectTemplateId) ?? null;
+  const hasCustomCollect = showCustomCollectFields || prefs.collectFields.length > 0;
+
+  const loopConfigured = prefs.loopMode !== "once";
+  const personaConfigured = Boolean(activePersona || activeLibrary || prefs.promoIntent.trim());
+  const collectConfigured = Boolean(activeCollectTemplate || prefs.collectFields.length > 0);
+  const selectedTemplate = selectedTemplateId
+    ? savedTasks.find((t) => String(t.id) === selectedTemplateId) ?? null
+    : null;
+  const profileLockedByTemplate = Boolean(
+    selectedTemplate?.profile_update?.enabled &&
+      (selectedTemplate.profile_update.update_avatar || selectedTemplate.profile_update.update_nickname),
+  );
+  const profileConfigured = Boolean(
+    prefs.profileUpdate.enabled && (prefs.profileUpdate.update_avatar || prefs.profileUpdate.update_nickname),
+  );
+  const multiAppConfigured = prefs.appUserId.trim() !== "";
+  const prevProfileConfiguredRef = useRef(profileConfigured);
+  const prevProfilePulseSeqRef = useRef(profilePulseSeq);
+
+  useEffect(() => {
+    const becameConfigured = !prevProfileConfiguredRef.current && profileConfigured;
+    const pulseRequested = profilePulseSeq > prevProfilePulseSeqRef.current && profileConfigured;
+    prevProfileConfiguredRef.current = profileConfigured;
+    prevProfilePulseSeqRef.current = profilePulseSeq;
+
+    if (!becameConfigured && !pulseRequested) return;
+
+    setProfileAttention(false);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const raf = requestAnimationFrame(() => {
+      setProfileAttention(true);
+      timer = setTimeout(() => setProfileAttention(false), 1850);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      if (timer) clearTimeout(timer);
+    };
+  }, [profileConfigured, profilePulseSeq]);
+
+  const loopChipText = !loopConfigured
+    ? "单次执行"
+    : prefs.loopMode === "infinite"
+      ? `无限循环${rotateIpNum > 0 ? ` · 每${rotateIpNum}轮换IP` : ""}`
+      : `循环 ${targetRoundsNum} 轮${rotateIpNum > 0 ? ` · 每${rotateIpNum}轮换IP` : ""}`;
+
+  const personaChipText = !personaConfigured
+    ? "评论人设"
+    : `人设：${activePersona?.name || activeLibrary?.name || "已设引导目标"}`;
+
+  const collectChipText = !collectConfigured
+    ? "采集限制"
+    : prefs.collectFields.length > 0
+      ? `采集限制：${prefs.collectFields.length} 字段`
+      : `采集限制：${activeCollectTemplate!.name} (${activeCollectTemplate!.fields.length}项)`;
+
+  const profileChipText = !profileConfigured
+    ? "头像昵称"
+    : `资料：${[prefs.profileUpdate.update_avatar ? "头像" : "", prefs.profileUpdate.update_nickname ? "昵称" : ""].filter(Boolean).join("+")}`;
+
+  const multiAppChipText = multiAppConfigured ? `分身 #${prefs.appUserId}` : "应用空间：主应用";
+
+  const toggleDrawer = (key: DrawerKey) => {
+    setOpenDrawer((prev) => (prev === key ? null : key));
+  };
+
+  const resetLoop = () => {
+    updatePref("loopMode", "once");
+    updatePref("rotateIpEvery", "0");
+    if (openDrawer === "loop") setOpenDrawer(null);
+  };
+
+  const resetPersona = () => {
+    updatePref("personaId", "");
+    updatePref("libraryId", "");
+    updatePref("promoIntent", "");
+    if (openDrawer === "persona") setOpenDrawer(null);
+  };
+
+  const resetCollect = () => {
+    setShowCustomCollectFields(false);
+    updatePref("collectTemplateId", "");
+    updatePref("collectFields", []);
+    if (openDrawer === "collect") setOpenDrawer(null);
+  };
+
+  const resetProfile = () => {
+    updatePref("profileUpdate", { ...prefs.profileUpdate, enabled: false });
+    if (openDrawer === "profile") setOpenDrawer(null);
+  };
 
   const handleTaskKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -300,42 +372,16 @@ export function ConsolePanel({
 
       <div className="command-band">
         <div className="command-head">
-          <h1 className="command-title">任务指令下发</h1>
+          <h1 className="command-title">任务控制台</h1>
           <div className="config-inline">
-            <span>
-              模型 <strong id="summaryModel">{prefs.model.trim() || "未指定"}</strong>
-            </span>
-            <span>
-              上限{" "}
-              <strong id="summaryLimits">
-                {maxDurNum === 0 ? `${maxStepsNum} 步/轮（不限时）` : `${maxStepsNum} 步/轮 / ${maxDurNum} 秒`}
-              </strong>
-            </span>
-            <span>
-              敏感拦截 <strong id="summaryConfirm">{prefs.confirmSensitive ? "开启" : "关闭"}</strong>
-            </span>
             <button
               type="button"
-              className={`status-pill-btn ${prefs.useUiTree ? "" : "is-ready"}`}
-              id="summaryUiTreeToggle"
-              disabled={running}
-              onClick={() => updatePref("useUiTree", !prefs.useUiTree)}
-              title={
-                prefs.useUiTree
-                  ? "已开启控件树抓取，点击切换为纯截图模式"
-                  : "当前为纯截图模式，点击恢复控件树"
-              }
-            >
-              {prefs.useUiTree ? "控件树 · 开" : "纯截图 · 开"}
-            </button>
-            <button
-              type="button"
-              className={keyBadgeClass}
+              className={modelPillClass}
               id="summaryKeyStatus"
-              onClick={onFocusApiKey}
-              title="配置模型 API Key"
+              onClick={() => (keyReady ? onSwitchTab("settings") : onFocusApiKey())}
+              title={keyReady ? "点击修改模型与运行设置" : "点击配置模型 API Key"}
             >
-              {keyBadgeText}
+              <span>{modelPillText}</span>
             </button>
             {!hasSelectedDevice && (
               <button
@@ -348,156 +394,63 @@ export function ConsolePanel({
                 未连设备
               </button>
             )}
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => onSwitchTab("settings")}>
-              设置
-            </button>
           </div>
         </div>
 
-        <div className="template-bar" aria-label="常用任务模板">
-          <span className="field-control field-control-select">
-            <select
-              id="savedTaskSelect"
-              className="select"
-              aria-label="选择已保存的任务模板"
-              value={selectedTemplateId}
-              onChange={(e) => {
-                const rawVal = e.target.value;
-                const id = Number(rawVal || 0);
-                if (!id) {
-                  setSelectedTemplateId("");
-                  return;
-                }
-                const tpl = savedTasks.find((t) => t.id === id);
-                if (tpl) {
-                  setSelectedTemplateId(rawVal);
-                  setTaskError("");
-                  onApplyTemplate(tpl);
-                }
-              }}
-            >
-              <option value="">
-                {savedTasks.length ? "选择已保存任务模板…" : "暂无已保存模板（填写任务后点击右侧保存）"}
-              </option>
-              {savedTasks.map((t) => (
-                <option key={t.id} value={String(t.id)}>
-                  {`${t.name}（${fmtLoopMode(t.loop_mode, t.target_rounds)}）`}
-                </option>
-              ))}
-            </select>
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm btn-secondary"
-            onClick={() => onSaveTemplate(triggerTaskError)}
-          >
-            保存为常用任务
-          </button>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={onManageTemplates}>
-            管理模板
-          </button>
-          {deviceUsers.length > 1 && (
-            <>
-              <span className="field-control field-control-select" style={{ flex: "0 1 190px" }}>
+        <div className="field">
+          <div className="task-composer-head">
+            <label htmlFor="taskInput" className="field-label">
+              你想让手机做什么？
+            </label>
+            <div className="task-composer-tools">
+              <span className="field-control field-control-select task-tpl-select-wrap">
                 <select
-                  id="appUserSelect"
+                  id="savedTaskSelect"
                   className="select"
-                  aria-label="应用启动空间（主应用或多开分身）"
-                  disabled={running}
-                  value={prefs.appUserId}
-                  onChange={(e) => updatePref("appUserId", e.target.value)}
+                  aria-label="套用已保存的任务模板"
+                  value={selectedTemplateId}
+                  onChange={(e) => {
+                    const rawVal = e.target.value;
+                    const id = Number(rawVal || 0);
+                    if (!id) {
+                      setSelectedTemplateId("");
+                      return;
+                    }
+                    const tpl = savedTasks.find((t) => t.id === id);
+                    if (tpl) {
+                      setSelectedTemplateId(rawVal);
+                      setTaskError("");
+                      onApplyTemplate(tpl);
+                    }
+                  }}
                 >
-                  <option value="">应用空间：主应用（默认）</option>
-                  {deviceUsers.map((u) => (
-                    <option key={u.id} value={String(u.id)}>
-                      {u.id === 0
-                        ? "仅主应用 (0)"
-                        : `${u.isMultiApp ? "多开分身" : u.name} (${u.id})`}
+                  <option value="">{savedTasks.length ? "套用模板…" : "暂无模板"}</option>
+                  {savedTasks.map((t) => (
+                    <option key={t.id} value={String(t.id)}>
+                      {`${t.name}（${fmtLoopMode(t.loop_mode, t.target_rounds)}）`}
                     </option>
                   ))}
                 </select>
               </span>
-              <div className="popover-anchor" ref={multiAppAnchorRef}>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${tipPhase === "open" ? "btn-secondary" : "btn-ghost"}`}
-                  aria-expanded={tipPhase === "open"}
-                  aria-haspopup="dialog"
-                  aria-controls="multiAppPopover"
-                  aria-label="查看多开分身使用说明"
-                  title="如何区分打开主应用或多开分身？"
-                  onClick={toggleMultiAppTip}
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
-                    <circle cx="12" cy="12" r="10" />
-                    <line x1="12" y1="8" x2="12" y2="12" />
-                    <line x1="12" y1="16" x2="12.01" y2="16" />
-                  </svg>
-                </button>
-                {tipPhase !== "closed" && (
-                  <div
-                    ref={multiAppPopoverRef}
-                    id="multiAppPopover"
-                    role="dialog"
-                    aria-label="多开分身使用说明"
-                    className={`multi-app-popover${tipPhase === "closing" ? " is-closing" : ""}`}
-                    style={popoverShiftX ? { translate: `${popoverShiftX}px 0` } : undefined}
-                  >
-                    <div className="multi-app-popover-head">
-                      <span className="multi-app-popover-title">
-                        <svg className="multi-app-popover-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
-                          <circle cx="12" cy="12" r="10" />
-                          <line x1="12" y1="16" x2="12" y2="12" />
-                          <line x1="12" y1="8" x2="12.01" y2="8" />
-                        </svg>
-                        <span>多开分身使用说明</span>
-                      </span>
-                      <button
-                        type="button"
-                        className="toast-close"
-                        aria-label="关闭多开说明"
-                        onClick={closeMultiAppTip}
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                          <line x1="18" y1="6" x2="6" y2="18" />
-                          <line x1="6" y1="6" x2="18" y2="18" />
-                        </svg>
-                      </button>
-                    </div>
-                    <div className="multi-app-popover-body">
-                      <p>
-                        <strong>系统会自动识别分身空间（User 999 为系统分身）：</strong>
-                        {deviceUsers
-                          .filter((u) => u.id !== 0)
-                          .map(
-                            (u) =>
-                              `${u.isMultiApp ? "多开空间" : u.name} #${u.id}${u.apps?.length ? `（已分身：${u.apps.join("、")}）` : ""}`,
-                          )
-                          .join("；")}
-                      </p>
-                      <ul className="multi-app-popover-list">
-                        <li>
-                          直接在任务框写「<strong>打开多开小红书</strong> / <strong>小红书分身</strong> / <strong>小红书#999</strong>」即可自动启动分身；
-                        </li>
-                        <li>
-                          或在左侧下拉框锁定空间，再套用任意通用模板（未分身的应用会自动回退主空间打开）。
-                        </li>
-                      </ul>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                disabled={!prefs.taskInput.trim()}
+                onClick={() => onSaveTemplate(triggerTaskError)}
+              >
+                存为模板
+              </button>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={onManageTemplates}>
+                管理
+              </button>
+            </div>
+          </div>
 
-        <label className="field">
-          <span className="field-label">自然语言操作目标</span>
           <span className="field-control">
             <textarea
               id="taskInput"
               className={`textarea textarea-task${taskError ? " is-error" : ""}${shakeTask ? " is-shaking" : ""}`}
-              placeholder="描述你想让视觉 Agent 在手机上执行的操作，例如：打开系统设置，查看本机网络与 IP 状态后返回桌面"
+              placeholder="用自然语言描述目标，例如：打开小红书搜索「露营灯」，查看前 3 篇笔记并采集标题和点赞数"
               value={prefs.taskInput}
               onChange={(e) => {
                 setSelectedTemplateId("");
@@ -512,76 +465,734 @@ export function ConsolePanel({
               {taskError}
             </span>
           )}
-        </label>
 
-        <div className="loop-config-row">
-          <label className="field">
-            <span className="field-label">执行模式</span>
-            <span className="field-control field-control-select">
-              <select
-                id="loopModeSelect"
-                className="select"
-                value={prefs.loopMode}
-                onChange={(e) => updatePref("loopMode", e.target.value as LoopMode)}
-              >
-                <option value="once">单次执行</option>
-                <option value="count">指定轮数循环</option>
-                <option value="infinite">无限连续循环（手动停）</option>
-              </select>
-            </span>
-          </label>
-          {prefs.loopMode === "once" ? null : (
-            <div className="loop-fields-grid">
-              <label className="field">
-                <span className="field-label">循环轮数</span>
-                <span className="field-control">
-                  <input
-                    id="targetRoundsInput"
-                    className="input tabular"
-                    type="number"
-                    min="1"
-                    max="100000"
-                    value={prefs.targetRounds}
-                    disabled={prefs.loopMode !== "count"}
-                    onChange={(e) => updatePref("targetRounds", e.target.value)}
-                  />
-                </span>
-              </label>
-              <label className="field">
-                <span className="field-label">轮间等待 (秒)</span>
-                <span className="field-control">
-                  <input
-                    id="roundDelayInput"
-                    className="input tabular"
-                    type="number"
-                    min="0"
-                    max="3600"
-                    step="0.5"
-                    value={prefs.roundDelay}
-                    onChange={(e) => updatePref("roundDelay", e.target.value)}
-                  />
-                </span>
-              </label>
-              <label className="field">
-                <span className="field-label">每 N 轮换 IP (0=不换)</span>
-                <span className="field-control">
-                  <input
-                    id="rotateIpEveryInput"
-                    className="input tabular"
-                    type="number"
-                    min="0"
-                    max="10000"
-                    value={prefs.rotateIpEvery}
-                    onChange={(e) => updatePref("rotateIpEvery", e.target.value)}
-                  />
-                </span>
-              </label>
+          {!prefs.taskInput.trim() && !running && (
+            <div className="task-examples-row" aria-label="快捷示例指令">
+              <span className="task-examples-label">试试：</span>
+              {STARTER_EXAMPLES.map((example) => (
+                <button
+                  key={example}
+                  type="button"
+                  className="task-example-chip"
+                  onClick={() => {
+                    setSelectedTemplateId("");
+                    setTaskError("");
+                    updatePref("taskInput", example);
+                  }}
+                >
+                  {example}
+                </button>
+              ))}
             </div>
           )}
         </div>
 
+        <div className="console-options-bar" aria-label="任务可选配置">
+          <div className="console-opt-pill">
+            <button
+              type="button"
+              id="toggleLoopOptBtn"
+              className={`console-opt-chip${openDrawer === "loop" ? " is-open" : ""}${loopConfigured ? " is-configured" : ""}`}
+              aria-expanded={openDrawer === "loop"}
+              onClick={() => toggleDrawer("loop")}
+            >
+              <span>{loopChipText}</span>
+            </button>
+            {loopConfigured && !running && (
+              <button
+                type="button"
+                className="console-opt-clear"
+                aria-label="重置为单次执行"
+                title="恢复单次执行"
+                onClick={resetLoop}
+              >
+                ×
+              </button>
+            )}
+          </div>
+
+          <div className="console-opt-pill">
+            <button
+              type="button"
+              id="togglePersonaOptBtn"
+              className={`console-opt-chip${openDrawer === "persona" ? " is-open" : ""}${personaConfigured ? " is-configured" : ""}`}
+              aria-expanded={openDrawer === "persona"}
+              onClick={() => toggleDrawer("persona")}
+            >
+              <span>{personaChipText}</span>
+            </button>
+            {personaConfigured && !running && (
+              <button
+                type="button"
+                className="console-opt-clear"
+                aria-label="清除评论人设配置"
+                title="清除评论人设"
+                onClick={resetPersona}
+              >
+                ×
+              </button>
+            )}
+          </div>
+
+          <div className="console-opt-pill">
+            <button
+              type="button"
+              id="toggleCollectOptBtn"
+              className={`console-opt-chip${openDrawer === "collect" ? " is-open" : ""}${collectConfigured ? " is-configured" : ""}`}
+              aria-expanded={openDrawer === "collect"}
+              onClick={() => toggleDrawer("collect")}
+            >
+              <span>{collectChipText}</span>
+            </button>
+            {collectConfigured && !running && (
+              <button
+                type="button"
+                className="console-opt-clear"
+                aria-label="清除采集字段限制"
+                title="清除采集限制"
+                onClick={resetCollect}
+              >
+                ×
+              </button>
+            )}
+          </div>
+
+          <div className={`console-opt-pill${profileAttention ? " is-attention" : ""}`}>
+            <button
+              type="button"
+              id="toggleProfileOptBtn"
+              className={`console-opt-chip${openDrawer === "profile" ? " is-open" : ""}${profileConfigured ? " is-configured" : ""}${profileAttention ? " is-attention" : ""}`}
+              aria-expanded={openDrawer === "profile"}
+              onClick={() => toggleDrawer("profile")}
+            >
+              {profileConfigured && <span className="console-opt-dot" aria-hidden="true" />}
+              <span>{profileChipText}</span>
+            </button>
+            {profileConfigured && !running && !profileLockedByTemplate && (
+              <button
+                type="button"
+                className="console-opt-clear"
+                aria-label="关闭头像昵称注入"
+                title="关闭头像昵称注入"
+                onClick={resetProfile}
+              >
+                ×
+              </button>
+            )}
+          </div>
+
+          {deviceUsers.length > 1 && (
+            <div className="console-opt-pill">
+              <button
+                type="button"
+                id="toggleMultiAppOptBtn"
+                className={`console-opt-chip${openDrawer === "multiapp" ? " is-open" : ""}${multiAppConfigured ? " is-configured" : ""}`}
+                aria-expanded={openDrawer === "multiapp"}
+                onClick={() => toggleDrawer("multiapp")}
+              >
+                <span>{multiAppChipText}</span>
+              </button>
+              {multiAppConfigured && !running && (
+                <button
+                  type="button"
+                  className="console-opt-clear"
+                  aria-label="切回主应用空间"
+                  title="切回主应用"
+                  onClick={() => {
+                    updatePref("appUserId", "");
+                    if (openDrawer === "multiapp") setOpenDrawer(null);
+                  }}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {renderedDrawerModal && (() => {
+          const modalMeta: Record<DrawerKey, { title: string; subtitle: string }> = {
+            loop: {
+              title: "循环执行与自动换 IP",
+              subtitle: "设置执行轮数、轮间等待时长与自动换 IP 频率",
+            },
+            persona: {
+              title: "评论人设与互动话术",
+              subtitle: "选择人物风格、评论策略与专属话术库",
+            },
+            collect: {
+              title: "采集限制（可选）",
+              subtitle: "绑定或自定义采集字段，让 AI 按固定格式整理数据",
+            },
+            profile: {
+              title: "头像与昵称注入",
+              subtitle: "无需手机打开网站，直接推送头像或注入目标昵称",
+            },
+            multiapp: {
+              title: "应用分身空间（多开）",
+              subtitle: "选择任务启动的目标应用空间（主应用或多开分身）",
+            },
+          };
+          const meta = modalMeta[renderedDrawerModal];
+          const secondaryAction =
+            renderedDrawerModal === "persona"
+              ? { label: "管理人设与话术库 →", onClick: () => { setOpenDrawer(null); onSwitchTab("personas"); } }
+              : renderedDrawerModal === "collect"
+                ? { label: "管理采集限制 →", onClick: () => { setOpenDrawer(null); onManageCollectTemplates(); } }
+                : renderedDrawerModal === "profile"
+                  ? { label: "管理资料素材库 →", onClick: () => { setOpenDrawer(null); onManageProfileAssets(); } }
+                  : null;
+
+          return (
+            <BaseModal
+              open={openDrawer !== null}
+              phase={drawerModalPhase}
+              onClose={() => setOpenDrawer(null)}
+              title={meta.title}
+              subtitle={meta.subtitle}
+              className="modal-md"
+              titleId="consoleOptionModalTitle"
+              footerSingle={!secondaryAction}
+              footer={
+                secondaryAction ? (
+                  <>
+                    <button
+                      type="button"
+                      className="bx-modal-footer-btn is-secondary"
+                      onClick={secondaryAction.onClick}
+                    >
+                      {secondaryAction.label}
+                    </button>
+                    <button
+                      type="button"
+                      className="bx-modal-footer-btn is-primary"
+                      onClick={() => setOpenDrawer(null)}
+                    >
+                      应用并关闭
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="bx-modal-footer-btn is-primary"
+                    onClick={() => setOpenDrawer(null)}
+                  >
+                    应用并关闭
+                  </button>
+                )
+              }
+            >
+              <div className="modal-form">
+                {renderedDrawerModal === "loop" && (
+                  <div className="loop-config-row" id="drawerLoop">
+                    <label className="field">
+                      <span className="field-label">执行方式</span>
+                      <span className="field-control field-control-select">
+                        <select
+                          id="loopModeSelect"
+                          className="select"
+                          disabled={running}
+                          value={prefs.loopMode}
+                          onChange={(e) => updatePref("loopMode", e.target.value as LoopMode)}
+                        >
+                          <option value="once">单次执行</option>
+                          <option value="count">指定轮数循环</option>
+                          <option value="infinite">无限循环（手动停止）</option>
+                        </select>
+                      </span>
+                    </label>
+                    {prefs.loopMode === "once" ? (
+                      <div className="loop-once-note">任务完成后即停止；如需重复执行，请切换为「指定轮数循环」或「无限循环」。</div>
+                    ) : (
+                      <div className="loop-fields-grid">
+                        <label className="field">
+                          <span className="field-label">总轮数</span>
+                          <span className="field-control">
+                            <input
+                              id="targetRoundsInput"
+                              className="input tabular"
+                              type="number"
+                              min="1"
+                              max="100000"
+                              value={prefs.targetRounds}
+                              disabled={prefs.loopMode !== "count" || running}
+                              onChange={(e) => updatePref("targetRounds", e.target.value)}
+                            />
+                          </span>
+                        </label>
+                        <label className="field">
+                          <span className="field-label">每轮间隔 (秒)</span>
+                          <span className="field-control">
+                            <input
+                              id="roundDelayInput"
+                              className="input tabular"
+                              type="number"
+                              min="0"
+                              max="3600"
+                              step="0.5"
+                              disabled={running}
+                              value={prefs.roundDelay}
+                              onChange={(e) => updatePref("roundDelay", e.target.value)}
+                            />
+                          </span>
+                        </label>
+                        <label className="field">
+                          <span className="field-label">自动换 IP（每几轮，0=不换）</span>
+                          <span className="field-control">
+                            <input
+                              id="rotateIpEveryInput"
+                              className="input tabular"
+                              type="number"
+                              min="0"
+                              max="10000"
+                              disabled={running}
+                              value={prefs.rotateIpEvery}
+                              onChange={(e) => updatePref("rotateIpEvery", e.target.value)}
+                            />
+                          </span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {renderedDrawerModal === "persona" && (
+                  <div id="drawerPersona" style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+                    <div className="persona-console-row">
+                      <label className="field persona-console-field">
+                        <span className="field-label">人物风格</span>
+                        <span className="field-control field-control-select">
+                          <select
+                            id="consolePersonaSelect"
+                            className="select"
+                            disabled={running}
+                            value={prefs.personaId}
+                            onChange={(e) => onSelectPersona(e.target.value)}
+                          >
+                            <option value="">不启用（普通执行）</option>
+                            {personas.map((p) => (
+                              <option key={p.id} value={String(p.id)}>
+                                {p.role_tag ? `${p.name}（${p.role_tag}）` : p.name}
+                              </option>
+                            ))}
+                          </select>
+                        </span>
+                      </label>
+
+                      <label className="field persona-console-field">
+                        <span className="field-label">评论方式</span>
+                        <span className="field-control field-control-select">
+                          <select
+                            id="consoleCommentModeSelect"
+                            className="select"
+                            disabled={running || !personaConfigured}
+                            value={prefs.commentMode}
+                            onChange={(e) => updatePref("commentMode", e.target.value as CommentMode)}
+                          >
+                            <option value="hybrid">智能融合（人设+话术库）</option>
+                            <option value="ai_only">纯 AI 现场写</option>
+                            <option value="library_only">仅从话术库选</option>
+                          </select>
+                        </span>
+                      </label>
+
+                      {prefs.commentMode !== "ai_only" && (
+                        <label className="field persona-console-field">
+                          <span className="field-label">评论话术库</span>
+                          <span className="field-control field-control-select">
+                            <select
+                              id="consoleLibrarySelect"
+                              className="select"
+                              disabled={running}
+                              value={prefs.libraryId}
+                              onChange={(e) => updatePref("libraryId", e.target.value)}
+                            >
+                              <option value="">不指定话术库</option>
+                              {libraries.map((lib) => (
+                                <option key={lib.id} value={String(lib.id)}>
+                                  {`${lib.name}（${lib.enabled_count} 条）`}
+                                </option>
+                              ))}
+                            </select>
+                          </span>
+                        </label>
+                      )}
+                    </div>
+
+                    <label className="field">
+                      <span className="field-label">想自然宣传或引导的方向（可选）</span>
+                      <span className="field-control">
+                        <input
+                          id="consolePromoIntentInput"
+                          className="input"
+                          type="text"
+                          disabled={running}
+                          placeholder={
+                            activePersona?.default_intent
+                              ? `默认沿用人设意图：${activePersona.default_intent}`
+                              : "例如：推荐轻量化露营灯，重点回应大家关心的续航和防水问题（可留空）"
+                          }
+                          value={prefs.promoIntent}
+                          onChange={(e) => updatePref("promoIntent", e.target.value)}
+                        />
+                      </span>
+                    </label>
+
+                    {activePersona && (
+                      <div className="persona-active-hint">
+                        <span>{`已启用「${activePersona.name}」：${activePersona.tone_style || activePersona.description}`}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {renderedDrawerModal === "collect" && (
+                  <div id="drawerCollect" style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+                    <div className="collect-console-bar">
+                      <span className="field-control field-control-select" style={{ flex: "1 1 240px" }}>
+                        <select
+                          id="consoleCollectTemplateSelect"
+                          className="select"
+                          disabled={running}
+                          value={hasCustomCollect ? "custom" : prefs.collectTemplateId}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSelectedTemplateId("");
+                            if (val === "custom") {
+                              setShowCustomCollectFields(true);
+                              if (prefs.collectFields.length === 0 && activeCollectTemplate) {
+                                updatePref("collectFields", activeCollectTemplate.fields.map((f) => ({ ...f })));
+                              }
+                              return;
+                            }
+                            setShowCustomCollectFields(false);
+                            updatePref("collectTemplateId", val);
+                            updatePref("collectFields", []);
+                          }}
+                        >
+                          <option value="">不限制（由 AI 自动整理）</option>
+                          {collectTemplates.map((tpl) => (
+                            <option key={tpl.id} value={String(tpl.id)}>
+                              {`限制：${tpl.name}（${tpl.fields.length} 项）`}
+                            </option>
+                          ))}
+                          <option value="custom">自定义字段…</option>
+                        </select>
+                      </span>
+                      {activeCollectTemplate && !hasCustomCollect && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          disabled={running}
+                          onClick={() => {
+                            setShowCustomCollectFields(true);
+                            updatePref("collectFields", activeCollectTemplate.fields.map((f) => ({ ...f })));
+                          }}
+                        >
+                          基于此限制微调
+                        </button>
+                      )}
+                    </div>
+                    {activeCollectTemplate && !hasCustomCollect && (
+                      <div className="collect-fields-chips">
+                        {activeCollectTemplate.fields.map((f) => (
+                          <span key={f.key} className="collect-field-chip">
+                            <span>{f.label}</span>
+                            {f.label !== f.key && <span className="collect-field-chip-key mono">{f.key}</span>}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {hasCustomCollect && (
+                      <CollectFieldsEditor
+                        id="consoleCollectFieldsInput"
+                        disabled={running}
+                        fields={prefs.collectFields}
+                        onChange={(next) => {
+                          setSelectedTemplateId("");
+                          updatePref("collectFields", next);
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {renderedDrawerModal === "profile" && (
+                  <div id="drawerProfile" style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+                    <div className="profile-drawer-toggles">
+                      <label
+                        className="check-light"
+                        title={profileLockedByTemplate ? "当前模板已绑定头像/昵称注入，不可在此关闭" : undefined}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={running || profileLockedByTemplate}
+                          checked={prefs.profileUpdate.enabled}
+                          onChange={(e) => {
+                            if (profileLockedByTemplate) return;
+                            updatePref("profileUpdate", { ...prefs.profileUpdate, enabled: e.target.checked });
+                          }}
+                        />
+                        <span>
+                          {profileLockedByTemplate
+                            ? "启用本轮注入（当前模板已绑定，不可关闭）"
+                            : "启用本轮注入（总开关：开启后本次运行才会推头像/注昵称）"}
+                        </span>
+                      </label>
+                      <label className="check-light">
+                        <input
+                          type="checkbox"
+                          disabled={running || !prefs.profileUpdate.enabled}
+                          checked={prefs.profileUpdate.update_avatar}
+                          onChange={(e) =>
+                            updatePref("profileUpdate", { ...prefs.profileUpdate, update_avatar: e.target.checked })
+                          }
+                        />
+                        <span>推送头像到相册首位</span>
+                      </label>
+                      <label className="check-light">
+                        <input
+                          type="checkbox"
+                          disabled={running || !prefs.profileUpdate.enabled}
+                          checked={prefs.profileUpdate.update_nickname}
+                          onChange={(e) =>
+                            updatePref("profileUpdate", { ...prefs.profileUpdate, update_nickname: e.target.checked })
+                          }
+                        />
+                        <span>注入目标昵称</span>
+                      </label>
+                      <label className="check-light">
+                        <input
+                          type="checkbox"
+                          disabled={running || !prefs.profileUpdate.enabled || !prefs.profileUpdate.update_avatar}
+                          checked={prefs.profileUpdate.cleanup_avatar !== false}
+                          onChange={(e) =>
+                            updatePref("profileUpdate", { ...prefs.profileUpdate, cleanup_avatar: e.target.checked })
+                          }
+                        />
+                        <span>完成后清理手机临时图</span>
+                      </label>
+                    </div>
+
+                    {prefs.profileUpdate.enabled && (
+                      <>
+                        <div className="field-grid-2">
+                          <label className="field">
+                            <span className="field-label">头像来源</span>
+                            <span className="field-control field-control-select">
+                              <select
+                                className="select"
+                                disabled={running || !prefs.profileUpdate.update_avatar}
+                                value={prefs.profileUpdate.avatar_mode}
+                                onChange={(e) =>
+                                  updatePref("profileUpdate", {
+                                    ...prefs.profileUpdate,
+                                    avatar_mode: e.target.value as "pool" | "api",
+                                  })
+                                }
+                              >
+                                <option value="pool">优先从本地头像池选（不足时自动拉取）</option>
+                                <option value="api">每次从默认头像 API 实时拉取</option>
+                              </select>
+                            </span>
+                          </label>
+
+                          <label className="field">
+                            <span className="field-label">默认头像源（DiceBear 本地 / 实拍）</span>
+                            <span className="field-control field-control-select">
+                              <select
+                                className="select"
+                                disabled={running || !prefs.profileUpdate.update_avatar}
+                                value={prefs.profileUpdate.avatar_provider}
+                                onChange={(e) =>
+                                  updatePref("profileUpdate", {
+                                    ...prefs.profileUpdate,
+                                    avatar_provider: e.target.value as AvatarProviderId,
+                                  })
+                                }
+                              >
+                                {avatarProviders.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </span>
+                          </label>
+                        </div>
+
+                        {prefs.profileUpdate.avatar_provider === "custom_api" && (
+                          <div className="field-grid-2">
+                            <label className="field">
+                              <span className="field-label">自定义头像 API 地址</span>
+                              <span className="field-control">
+                                <input
+                                  type="url"
+                                  className="input"
+                                  disabled={running}
+                                  placeholder="https://example.com/api/avatar"
+                                  value={prefs.profileUpdate.avatar_custom_url ?? ""}
+                                  onChange={(e) =>
+                                    updatePref("profileUpdate", {
+                                      ...prefs.profileUpdate,
+                                      avatar_custom_url: e.target.value,
+                                    })
+                                  }
+                                />
+                              </span>
+                            </label>
+                            <label className="field">
+                              <span className="field-label">JSON 图片路径（可选）</span>
+                              <span className="field-control">
+                                <input
+                                  type="text"
+                                  className="input mono"
+                                  disabled={running}
+                                  placeholder="如 data.url"
+                                  value={prefs.profileUpdate.avatar_custom_json_path ?? ""}
+                                  onChange={(e) =>
+                                    updatePref("profileUpdate", {
+                                      ...prefs.profileUpdate,
+                                      avatar_custom_json_path: e.target.value,
+                                    })
+                                  }
+                                />
+                              </span>
+                            </label>
+                          </div>
+                        )}
+
+                        <div className="field-grid-2">
+                          <label className="field">
+                            <span className="field-label">昵称来源</span>
+                            <span className="field-control field-control-select">
+                              <select
+                                className="select"
+                                disabled={running || !prefs.profileUpdate.update_nickname}
+                                value={prefs.profileUpdate.nickname_mode}
+                                onChange={(e) =>
+                                  updatePref("profileUpdate", {
+                                    ...prefs.profileUpdate,
+                                    nickname_mode: e.target.value as "pool" | "generate" | "custom_api",
+                                  })
+                                }
+                              >
+                                <option value="pool">优先从昵称池挑选（不足时自动生成）</option>
+                                <option value="generate">每次按风格实时生成新昵称</option>
+                                <option value="custom_api">从自定义名称 API 获取</option>
+                              </select>
+                            </span>
+                          </label>
+
+                          <label className="field">
+                            <span className="field-label">起名风格（抖音 / 小红书）</span>
+                            <span className="field-control field-control-select">
+                              <select
+                                className="select"
+                                disabled={running || !prefs.profileUpdate.update_nickname}
+                                value={prefs.profileUpdate.nickname_style}
+                                onChange={(e) =>
+                                  updatePref("profileUpdate", {
+                                    ...prefs.profileUpdate,
+                                    nickname_style: e.target.value as NicknameStyleId,
+                                  })
+                                }
+                              >
+                                {nicknameStyles.map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </span>
+                          </label>
+                        </div>
+
+                        {prefs.profileUpdate.nickname_mode === "custom_api" && (
+                          <div className="field-grid-2">
+                            <label className="field">
+                              <span className="field-label">自定义名称 API 地址</span>
+                              <span className="field-control">
+                                <input
+                                  type="url"
+                                  className="input"
+                                  disabled={running}
+                                  placeholder="https://example.com/api/nickname"
+                                  value={prefs.profileUpdate.nickname_custom_url ?? ""}
+                                  onChange={(e) =>
+                                    updatePref("profileUpdate", {
+                                      ...prefs.profileUpdate,
+                                      nickname_custom_url: e.target.value,
+                                    })
+                                  }
+                                />
+                              </span>
+                            </label>
+                            <label className="field">
+                              <span className="field-label">JSON 字段路径（可选）</span>
+                              <span className="field-control">
+                                <input
+                                  type="text"
+                                  className="input mono"
+                                  disabled={running}
+                                  placeholder="如 data.name"
+                                  value={prefs.profileUpdate.nickname_custom_json_path ?? ""}
+                                  onChange={(e) =>
+                                    updatePref("profileUpdate", {
+                                      ...prefs.profileUpdate,
+                                      nickname_custom_json_path: e.target.value,
+                                    })
+                                  }
+                                />
+                              </span>
+                            </label>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {renderedDrawerModal === "multiapp" && deviceUsers.length > 1 && (
+                  <label className="field" id="drawerMultiApp">
+                    <span className="field-label">目标应用空间</span>
+                    <span className="field-control field-control-select">
+                      <select
+                        id="appUserSelect"
+                        className="select"
+                        aria-label="应用启动空间（主应用或多开分身）"
+                        disabled={running}
+                        value={prefs.appUserId}
+                        onChange={(e) => updatePref("appUserId", e.target.value)}
+                      >
+                        <option value="">主应用（默认）</option>
+                        {deviceUsers.map((u) => (
+                          <option key={u.id} value={String(u.id)}>
+                            {u.id === 0 ? "仅主应用 (0)" : `${u.isMultiApp ? "多开分身" : u.name} (${u.id})`}
+                          </option>
+                        ))}
+                      </select>
+                    </span>
+                    <span className="field-hint">
+                      已检测到分身空间：
+                      {deviceUsers
+                        .filter((u) => u.id !== 0)
+                        .map(
+                          (u) =>
+                            `${u.isMultiApp ? "多开空间" : u.name} #${u.id}${u.apps?.length ? `（${u.apps.join("、")}）` : ""}`,
+                        )
+                        .join("；")}
+                      。也可以直接在任务中写「打开多开小红书」自动识别。
+                    </span>
+                  </label>
+                )}
+              </div>
+            </BaseModal>
+          );
+        })()}
+
         <div className="command-actions">
-          <span className="field-hint">Ctrl/⌘ + Enter 提交</span>
+          <span className="field-hint">Ctrl/⌘ + Enter 执行</span>
           <div className="btn-group">
             {prefs.taskInput.trim() && !running && (
               <button
@@ -593,7 +1204,7 @@ export function ConsolePanel({
                   updatePref("taskInput", "");
                 }}
               >
-                清空内容
+                清空
               </button>
             )}
             {onlineDevices.length > 1 && idleOnlineDevices.length > 0 && (idleOnlineDevices.length > 1 || running) && (
@@ -627,7 +1238,7 @@ export function ConsolePanel({
               disabled={!running}
               onClick={() => void onStopAgent()}
             >
-              <span>紧急停止</span>
+              <span>停止</span>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
                 <rect x="5" y="5" width="14" height="14" />
               </svg>
@@ -701,7 +1312,7 @@ export function ConsolePanel({
                 aria-pressed={traceFilter === "alert"}
                 onClick={() => setTraceFilter("alert")}
               >
-                告警与中断
+                异常与确认
               </button>
             </div>
             <button type="button" className="btn btn-sm btn-ghost-muted" onClick={onClearLogs}>

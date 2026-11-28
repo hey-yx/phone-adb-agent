@@ -2,6 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import net from "node:net";
 import { type ADBController, isDeviceDisconnectedError, isWirelessSerial } from "./adb";
 import type { CapturedFrame } from "./agent";
+import { resolveAdbPath, resolveFfmpegPath, resolveScrcpyBinaries } from "./preflight";
 import {
   ANDROID_KEYCODE_MAP,
   encodeInjectKeycode,
@@ -106,11 +107,16 @@ export function extractJpegFrames(buffer: Buffer): { frames: Buffer[]; rest: Buf
   return { frames, rest: Buffer.alloc(0) };
 }
 
-function findFirstExisting(candidates: Array<string | null | undefined>): string {
-  for (const c of candidates) {
-    if (c && existsSync(c)) return c;
+function forceKillProc(proc: Bun.Subprocess): void {
+  try {
+    if (process.platform === "win32") {
+      proc.kill();
+    } else {
+      proc.kill("SIGKILL");
+    }
+  } catch {
+    // ignore
   }
-  return "";
 }
 
 async function getFreeTcpPort(): Promise<number> {
@@ -220,11 +226,12 @@ export class ScrcpyStreamManager {
 
   constructor(
     private readonly adb: ADBController,
-    private readonly adbPath = "adb",
+    private readonly adbPath = resolveAdbPath(),
   ) {
     this.idleTimer = setInterval(() => {
       const now = Date.now();
       for (const [serial, session] of this.sessions.entries()) {
+        if (!session?.listeners || !session?.videoListeners) continue;
         if (session.listeners.size > 0 || session.videoListeners.size > 0) {
           session.lastUsedAt = now;
           continue;
@@ -250,23 +257,8 @@ export class ScrcpyStreamManager {
   async detectEnv(forceRefresh = false): Promise<ScrcpyEnvInfo> {
     if (this.cachedEnv && !forceRefresh) return this.cachedEnv;
 
-    const scrcpyPath = findFirstExisting([
-      Bun.which("scrcpy"),
-      "/opt/homebrew/bin/scrcpy",
-      "/usr/local/bin/scrcpy",
-    ]);
-    const ffmpegPath = findFirstExisting([
-      Bun.which("ffmpeg"),
-      "/opt/homebrew/bin/ffmpeg",
-      "/usr/local/bin/ffmpeg",
-    ]);
-    const serverPath = findFirstExisting([
-      process.env.SCRCPY_SERVER_PATH,
-      "/opt/homebrew/opt/scrcpy/share/scrcpy/scrcpy-server",
-      "/opt/homebrew/share/scrcpy/scrcpy-server",
-      "/usr/local/opt/scrcpy/share/scrcpy/scrcpy-server",
-      "/usr/local/share/scrcpy/scrcpy-server",
-    ]);
+    const { scrcpyPath, serverPath } = resolveScrcpyBinaries();
+    const ffmpegPath = resolveFfmpegPath();
 
     let scrcpyVersion = "";
     if (scrcpyPath) {
@@ -414,11 +406,7 @@ export class ScrcpyStreamManager {
       return -1;
     }
     const timer = setTimeout(() => {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
+      forceKillProc(proc);
     }, timeoutMs);
     try {
       return await proc.exited;
@@ -453,10 +441,7 @@ export class ScrcpyStreamManager {
     }
   }
 
-  async stopStream(serial: string): Promise<void> {
-    if (this.starting.has(serial)) {
-      this.abortedStarts.add(serial);
-    }
+  private async cleanupSession(serial: string): Promise<void> {
     const session = this.sessions.get(serial) ?? this.pendingSessions.get(serial);
     if (!session) return;
     this.sessions.delete(serial);
@@ -491,12 +476,15 @@ export class ScrcpyStreamManager {
       // ignore
     }
     this.stopFfmpeg(session);
-    try {
-      session.serverProc.kill("SIGKILL");
-    } catch {
-      // ignore
-    }
+    forceKillProc(session.serverProc);
     await this.runAdbSubprocess(["-s", serial, session.tunnelMode, "--remove", session.tunnelArg], 3000);
+  }
+
+  async stopStream(serial: string): Promise<void> {
+    if (this.starting.has(serial)) {
+      this.abortedStarts.add(serial);
+    }
+    await this.cleanupSession(serial);
   }
 
   private stopFfmpeg(session: StreamSession): void {
@@ -510,11 +498,7 @@ export class ScrcpyStreamManager {
     } catch {
       // ignore
     }
-    try {
-      ffmpegProc.kill("SIGKILL");
-    } catch {
-      // ignore
-    }
+    forceKillProc(ffmpegProc);
   }
 
   private async ensureFfmpeg(session: StreamSession): Promise<Bun.Subprocess | null> {
@@ -641,11 +625,20 @@ export class ScrcpyStreamManager {
       }
 
       this.abortedStarts.delete(serial);
-      const task = this.startStreamWithFallbacks(serial, normalized).finally(() => {
-        this.starting.delete(serial);
-        this.abortedStarts.delete(serial);
+      let resolveTask!: (s: StreamSession | null) => void;
+      const task = new Promise<StreamSession | null>((resolve) => {
+        resolveTask = resolve;
       });
       this.starting.set(serial, task);
+      void this.startStreamWithFallbacks(serial, normalized)
+        .then(resolveTask)
+        .catch(() => resolveTask(null))
+        .finally(() => {
+          if (this.starting.get(serial) === task) {
+            this.starting.delete(serial);
+            this.abortedStarts.delete(serial);
+          }
+        });
       return task;
     }
 
@@ -915,7 +908,7 @@ export class ScrcpyStreamManager {
           : await this.connectWithRetry(port, session);
       if (!sock || session.closed || this.abortedStarts.has(serial)) {
         this.pushedServerKeys.delete(pushCacheKey);
-        await this.stopStream(serial);
+        await this.cleanupSession(serial);
         return null;
       }
       sock.setNoDelay(true);
@@ -1032,7 +1025,7 @@ export class ScrcpyStreamManager {
             session!.parser!.push(chunk);
           } catch (err) {
             session!.lastError = String(err);
-            void this.stopStream(serial);
+            void this.cleanupSession(serial);
           }
         });
       }
@@ -1080,11 +1073,11 @@ export class ScrcpyStreamManager {
       });
 
       sock.on("close", () => {
-        void this.stopStream(serial);
+        void this.cleanupSession(serial);
       });
       sock.on("error", (err) => {
         session!.lastError = String(err);
-        void this.stopStream(serial);
+        void this.cleanupSession(serial);
       });
 
       void serverProc.exited.then((code) => {
@@ -1100,13 +1093,13 @@ export class ScrcpyStreamManager {
             this.controlBlacklistUntil.set(serial, Date.now() + ScrcpyStreamManager.FALLBACK_BLACKLIST_TTL_MS);
           }
         }
-        if (!session!.closed) void this.stopStream(serial);
+        if (!session!.closed) void this.cleanupSession(serial);
       });
 
       if (!useRaw) {
         const meta = await codecMetaPromise;
         if (!meta || session.closed || this.abortedStarts.has(serial)) {
-          await this.stopStream(serial);
+          await this.cleanupSession(serial);
           return null;
         }
         if (session.controlSocket && !session.controlSocket.destroyed) {
@@ -1120,7 +1113,7 @@ export class ScrcpyStreamManager {
       return session;
     } catch {
       if (session) {
-        await this.stopStream(serial);
+        await this.cleanupSession(serial);
         return null;
       }
       try {
@@ -1394,11 +1387,7 @@ export class ScrcpyStreamManager {
     }
 
     const timer = setTimeout(() => {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
+      forceKillProc(proc);
     }, 2500);
 
     try {

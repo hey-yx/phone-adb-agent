@@ -252,12 +252,20 @@ export function DevicesPanel({
     >
       <div className="view-header">
         <div>
-          <h1 className="view-title">设备与无线 ADB 连接</h1>
+          <h1 className="view-title">设备连接与管理</h1>
           <p className="view-desc">
-            优先推荐插 USB 数据线直连（投屏更流畅且支持飞行模式换 IP）；无法接线时可通过无线 ADB 与 Android 11+ 配对码接入同局域网设备。
+            插上 USB 数据线或使用同 Wi-Fi 无线调试即可连接手机；首次使用可先查看图文连接教程。
           </p>
         </div>
         <div className="btn-group">
+          <a
+            href="/docs/guide/connect-device"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm btn-ghost"
+          >
+            连接教程 ↗
+          </a>
           <button
             type="button"
             className={`btn btn-sm ${showWall ? "btn-primary" : "btn-secondary"}`}
@@ -275,10 +283,35 @@ export function DevicesPanel({
             onClick={() => void onScanMdns()}
           >
             {scanningMdns && <span className="inline-spinner" aria-hidden="true" />}
-            <span>{scanningMdns ? "扫描中…" : "扫描局域网 mDNS"}</span>
+            <span>{scanningMdns ? "扫描中…" : "扫描局域网设备"}</span>
           </button>
         </div>
       </div>
+
+      {!devices.length && (
+        <div className="device-quickstart-grid" aria-label="手机连接快速指引">
+          <div className="device-quickstart-card">
+            <div className="device-quickstart-head">
+              <strong>方式一：USB 数据线直连（推荐）</strong>
+              <span className="ev-tag finished">最稳定</span>
+            </div>
+            <p className="field-hint">
+              1. 手机打开「设置 → 关于手机」，连续点击版本号 7 次开启开发者模式。<br />
+              2. 进入「开发者选项 → 开启 USB 调试」，用数据线连接电脑并在手机上点「允许」。
+            </p>
+          </div>
+          <div className="device-quickstart-card">
+            <div className="device-quickstart-head">
+              <strong>方式二：同 Wi-Fi 无线连接</strong>
+              <span className="ev-tag">免插线</span>
+            </div>
+            <p className="field-hint">
+              1. 确保手机和电脑连接同一 Wi-Fi，在手机「开发者选项」开启「无线调试」。<br />
+              2. 点击右上角「扫描局域网设备」或按下方提示输入 IP、端口与 6 位配对码。
+            </p>
+          </div>
+        </div>
+      )}
 
       <MultiDeviceWall
         visible={visible && showWall}
@@ -365,7 +398,7 @@ export function DevicesPanel({
                               onClick={() => void runPreflight(d.serial)}
                             >
                               {rowBusy[`pre:${d.serial}`] && <span className="inline-spinner" aria-hidden="true" />}
-                              <span>{rowBusy[`pre:${d.serial}`] ? "自检中…" : "兼容性自检"}</span>
+                              <span>{rowBusy[`pre:${d.serial}`] ? "自检中…" : "连接自检"}</span>
                             </button>
                             <button
                               type="button"
@@ -375,7 +408,7 @@ export function DevicesPanel({
                               onClick={() => void checkAndSetupAdbKeyboard(d.serial)}
                             >
                               {rowBusy[`ime:${d.serial}`] && <span className="inline-spinner" aria-hidden="true" />}
-                              <span>{rowBusy[`ime:${d.serial}`] ? "检测中…" : "检测中文输入"}</span>
+                              <span>{rowBusy[`ime:${d.serial}`] ? "配置中…" : "中文输入配置"}</span>
                             </button>
                           </>
                         )}
@@ -404,10 +437,10 @@ export function DevicesPanel({
       <div className="split-grid-2">
         <div className="grid-pane">
           <h2 className="section-head">
-            <span>局域网 mDNS 自动发现</span>
+            <span>局域网自动发现</span>
           </h2>
           <span className="field-hint">
-            手机开启「开发者选项 → 无线调试」且与本机同处同一局域网时，可自动探测连接端口与配对端口。
+            手机开启「开发者选项 → 无线调试」并与电脑连在同一个 Wi-Fi 时，可自动扫描出连接与配对端口。
           </span>
           <div className="mdns-list" id="mdnsList">
             {scanningMdns ? (

@@ -1,17 +1,31 @@
 {
   "name": "phone-adb-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://github.com/hey-yx/phone-adb-agent",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hey-yx/phone-adb-agent.git"
+  },
+  "bugs": {
+    "url": "https://github.com/hey-yx/phone-adb-agent/issues"
+  },
   "module": "src/index.ts",
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "bun --watch run src/index.ts",
+    "dev": "bun run scripts/dev.ts",
+    "dev:server": "bun --watch run src/index.ts",
     "dev:web": "bunx vite --config web/vite.config.ts",
-    "build": "bun run build:web",
+    "dev:docs": "bunx vitepress dev docs --port 5174",
+    "doctor": "bun run src/preflight.ts",
+    "build": "bun run build:web && bun run build:docs",
     "build:web": "bunx vite build --config web/vite.config.ts",
-    "prestart": "bun run build:web",
+    "build:docs": "bun run scripts/generate-docs-seo.ts && bunx vitepress build docs",
+    "build:docs:public": "DOCS_BASE=/phoneagent/docs/ DOCS_SITE_URL=https://hey-yx.com/phoneagent/docs/ APP_SITE_URL=https://hey-yx.com/phoneagent bun run build:docs",
+    "prestart": "bun run build:web && bun run build:docs",
     "start": "bun run src/index.ts",
+    "seed": "bun run src/seed-cli.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit && tsc -p web/tsconfig.json --noEmit"
   },
@@ -20,12 +34,15 @@
     "@types/react": "^19.3.2",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4",
-    "vite": "^6"
+    "vite": "^6",
+    "vitepress": "^1.6.4"
   },
   "peerDependencies": {
     "typescript": "^5"
   },
   "dependencies": {
+    "@dicebear/collection": "^9.4.2",
+    "@dicebear/core": "^9.2.2",
     "elysia": "^1.4.32",
     "openai": "^7.62.0",
     "react": "^19.3.1",

@@ -12,6 +12,16 @@ export function isValidHttpUrl(url: string): boolean {
   return /^https?:\/\/\S+$/i.test(url.trim());
 }
 
+export function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]" || host === "0.0.0.0";
+  } catch {
+    return false;
+  }
+}
+
 export function parsePositiveIntId(raw: string): number | null {
   const n = Number(raw);
   return Number.isInteger(n) && n > 0 ? n : null;
@@ -48,10 +58,6 @@ export function resolveModelCredentials(input: {
   base_url: string;
   model: string;
 }): { ok: true; apiKey: string; baseUrl: string; model: string } | { ok: false; detail: string } {
-  const apiKey = input.api_key.trim() || process.env.DASHSCOPE_API_KEY || process.env.OPENAI_API_KEY || "";
-  if (!apiKey) {
-    return { ok: false, detail: "请填写模型 API Key（或设置环境变量 DASHSCOPE_API_KEY / OPENAI_API_KEY）。" };
-  }
   const model = input.model.trim();
   if (!model) {
     return { ok: false, detail: "请填写视觉模型名称。" };
@@ -59,6 +65,21 @@ export function resolveModelCredentials(input: {
   const baseUrl = input.base_url.trim();
   if (!isValidHttpUrl(baseUrl)) {
     return { ok: false, detail: "请填写合法的模型 Base URL（需以 http:// 或 https:// 开头）。" };
+  }
+
+  const lowerUrl = baseUrl.toLowerCase();
+  const envFallback = lowerUrl.includes("bigmodel.cn")
+    ? process.env.ZHIPU_API_KEY ||
+      process.env.BIGMODEL_API_KEY ||
+      process.env.ZHIPUAI_API_KEY ||
+      process.env.OPENAI_API_KEY ||
+      process.env.DASHSCOPE_API_KEY ||
+      ""
+    : process.env.VLM_API_KEY || process.env.DASHSCOPE_API_KEY || process.env.OPENAI_API_KEY || "";
+
+  const apiKey = input.api_key.trim() || envFallback || (isLoopbackUrl(baseUrl) ? "local" : "");
+  if (!apiKey) {
+    return { ok: false, detail: "请填写模型 API Key（或设置环境变量 DASHSCOPE_API_KEY / OPENAI_API_KEY）。" };
   }
   return { ok: true, apiKey, baseUrl, model };
 }
