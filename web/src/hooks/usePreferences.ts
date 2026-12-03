@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../api/client";
 import type {
   CollectFieldSpec,
   PreferencesState,
@@ -51,11 +52,11 @@ function resolveTheme(mode: ThemeMode, systemTheme: ResolvedTheme): ResolvedThem
 
 export const DEFAULT_PREFS: PreferencesState = {
   provider: "qwen",
-  model: "qwen-vl-max",
+  model: "qwen3.8-flash",
   baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
   apiKey: "",
   maxSteps: "150",
-  maxDuration: "600",
+  maxDuration: "3600",
   maxSameScreen: "4",
   stepDelay: "1.0",
   confirmSensitive: true,
@@ -80,96 +81,107 @@ export const DEFAULT_PREFS: PreferencesState = {
   previewMaxFps: "60",
   previewBitrate: "",
   showTelemetry: false,
-  inputFocusDir: "center",
+  inputFocusDir: "left",
   themeMode: "system",
 };
+
+function normalizePrefs(raw: unknown): PreferencesState {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return DEFAULT_PREFS;
+  }
+  const parsed = raw as Partial<PreferencesState>;
+  return {
+    ...DEFAULT_PREFS,
+    ...parsed,
+    provider: typeof parsed.provider === "string" && parsed.provider ? parsed.provider : DEFAULT_PREFS.provider,
+    model: typeof parsed.model === "string" ? parsed.model : DEFAULT_PREFS.model,
+    baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : DEFAULT_PREFS.baseUrl,
+    apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : DEFAULT_PREFS.apiKey,
+    maxSteps: parsed.maxSteps ? String(parsed.maxSteps) : DEFAULT_PREFS.maxSteps,
+    maxDuration: parsed.maxDuration !== undefined ? String(parsed.maxDuration) : DEFAULT_PREFS.maxDuration,
+    maxSameScreen: parsed.maxSameScreen !== undefined ? String(parsed.maxSameScreen) : DEFAULT_PREFS.maxSameScreen,
+    stepDelay: parsed.stepDelay ? String(parsed.stepDelay) : DEFAULT_PREFS.stepDelay,
+    targetRounds: parsed.targetRounds ? String(parsed.targetRounds) : DEFAULT_PREFS.targetRounds,
+    roundDelay: parsed.roundDelay !== undefined ? String(parsed.roundDelay) : DEFAULT_PREFS.roundDelay,
+    rotateIpEvery: parsed.rotateIpEvery !== undefined ? String(parsed.rotateIpEvery) : DEFAULT_PREFS.rotateIpEvery,
+    vlmMaxSide: parsed.vlmMaxSide ? String(parsed.vlmMaxSide) : DEFAULT_PREFS.vlmMaxSide,
+    appUserId: parsed.appUserId !== undefined ? String(parsed.appUserId) : DEFAULT_PREFS.appUserId,
+    reasoningEffort:
+      parsed.reasoningEffort === "none" ||
+      parsed.reasoningEffort === "low" ||
+      parsed.reasoningEffort === "medium" ||
+      parsed.reasoningEffort === "high"
+        ? parsed.reasoningEffort
+        : DEFAULT_PREFS.reasoningEffort,
+    personaId: parsed.personaId !== undefined ? String(parsed.personaId) : DEFAULT_PREFS.personaId,
+    libraryId: parsed.libraryId !== undefined ? String(parsed.libraryId) : DEFAULT_PREFS.libraryId,
+    commentMode:
+      parsed.commentMode === "ai_only" ||
+      parsed.commentMode === "library_only" ||
+      parsed.commentMode === "hybrid"
+        ? parsed.commentMode
+        : DEFAULT_PREFS.commentMode,
+    promoIntent: parsed.promoIntent !== undefined ? String(parsed.promoIntent) : DEFAULT_PREFS.promoIntent,
+    collectTemplateId:
+      parsed.collectTemplateId !== undefined ? String(parsed.collectTemplateId) : DEFAULT_PREFS.collectTemplateId,
+    collectFields: Array.isArray(parsed.collectFields)
+      ? (parsed.collectFields as unknown[])
+          .map((item): CollectFieldSpec | null => {
+            if (typeof item === "string") {
+              const s = item.trim();
+              return s ? { key: s, label: s } : null;
+            }
+            if (item && typeof item === "object") {
+              const obj = item as Partial<CollectFieldSpec>;
+              const key = String(obj.key ?? "").trim();
+              const label = String(obj.label ?? "").trim() || key;
+              return key ? { key, label } : null;
+            }
+            return null;
+          })
+          .filter((x): x is CollectFieldSpec => x !== null)
+      : DEFAULT_PREFS.collectFields,
+    profileUpdate:
+      parsed.profileUpdate && typeof parsed.profileUpdate === "object"
+        ? {
+            ...DEFAULT_PROFILE_UPDATE_PREF,
+            ...parsed.profileUpdate,
+            enabled: false, // 仅由任务模板启用，不从缓存恢复
+            update_avatar:
+              parsed.profileUpdate.update_avatar === undefined ? true : Boolean(parsed.profileUpdate.update_avatar),
+            update_nickname:
+              parsed.profileUpdate.update_nickname === undefined
+                ? true
+                : Boolean(parsed.profileUpdate.update_nickname),
+            avatar_mode: parsed.profileUpdate.avatar_mode === "api" ? "api" : "pool",
+            nickname_mode:
+              parsed.profileUpdate.nickname_mode === "generate" ||
+              parsed.profileUpdate.nickname_mode === "custom_api"
+                ? parsed.profileUpdate.nickname_mode
+                : "pool",
+            cleanup_avatar:
+              parsed.profileUpdate.cleanup_avatar === undefined
+                ? true
+                : Boolean(parsed.profileUpdate.cleanup_avatar),
+          }
+        : DEFAULT_PROFILE_UPDATE_PREF,
+    previewMaxSize: parsed.previewMaxSize ? String(parsed.previewMaxSize) : DEFAULT_PREFS.previewMaxSize,
+    previewMaxFps: parsed.previewMaxFps ? String(parsed.previewMaxFps) : DEFAULT_PREFS.previewMaxFps,
+    previewBitrate: parsed.previewBitrate !== undefined ? String(parsed.previewBitrate) : DEFAULT_PREFS.previewBitrate,
+    showTelemetry: typeof parsed.showTelemetry === "boolean" ? parsed.showTelemetry : DEFAULT_PREFS.showTelemetry,
+    inputFocusDir: DEFAULT_PREFS.inputFocusDir,
+    themeMode:
+      parsed.themeMode === "light" || parsed.themeMode === "dark" || parsed.themeMode === "system"
+        ? parsed.themeMode
+        : DEFAULT_PREFS.themeMode,
+  };
+}
 
 function loadInitialPrefs(): PreferencesState {
   try {
     const raw = localStorage.getItem(PREF_KEY);
     if (!raw) return DEFAULT_PREFS;
-    const parsed = JSON.parse(raw) as Partial<PreferencesState>;
-    return {
-      ...DEFAULT_PREFS,
-      ...parsed,
-      maxSteps: parsed.maxSteps ? String(parsed.maxSteps) : DEFAULT_PREFS.maxSteps,
-      maxDuration: parsed.maxDuration !== undefined ? String(parsed.maxDuration) : DEFAULT_PREFS.maxDuration,
-      maxSameScreen: parsed.maxSameScreen !== undefined ? String(parsed.maxSameScreen) : DEFAULT_PREFS.maxSameScreen,
-      stepDelay: parsed.stepDelay ? String(parsed.stepDelay) : DEFAULT_PREFS.stepDelay,
-      targetRounds: parsed.targetRounds ? String(parsed.targetRounds) : DEFAULT_PREFS.targetRounds,
-      roundDelay: parsed.roundDelay !== undefined ? String(parsed.roundDelay) : DEFAULT_PREFS.roundDelay,
-      rotateIpEvery: parsed.rotateIpEvery !== undefined ? String(parsed.rotateIpEvery) : DEFAULT_PREFS.rotateIpEvery,
-      vlmMaxSide: parsed.vlmMaxSide ? String(parsed.vlmMaxSide) : DEFAULT_PREFS.vlmMaxSide,
-      appUserId: parsed.appUserId !== undefined ? String(parsed.appUserId) : DEFAULT_PREFS.appUserId,
-      reasoningEffort:
-        parsed.reasoningEffort === "none" ||
-        parsed.reasoningEffort === "low" ||
-        parsed.reasoningEffort === "medium" ||
-        parsed.reasoningEffort === "high"
-          ? parsed.reasoningEffort
-          : DEFAULT_PREFS.reasoningEffort,
-      personaId: parsed.personaId !== undefined ? String(parsed.personaId) : DEFAULT_PREFS.personaId,
-      libraryId: parsed.libraryId !== undefined ? String(parsed.libraryId) : DEFAULT_PREFS.libraryId,
-      commentMode:
-        parsed.commentMode === "ai_only" ||
-        parsed.commentMode === "library_only" ||
-        parsed.commentMode === "hybrid"
-          ? parsed.commentMode
-          : DEFAULT_PREFS.commentMode,
-      promoIntent: parsed.promoIntent !== undefined ? String(parsed.promoIntent) : DEFAULT_PREFS.promoIntent,
-      collectTemplateId:
-        parsed.collectTemplateId !== undefined ? String(parsed.collectTemplateId) : DEFAULT_PREFS.collectTemplateId,
-      collectFields: Array.isArray(parsed.collectFields)
-        ? (parsed.collectFields as unknown[])
-            .map((item): CollectFieldSpec | null => {
-              if (typeof item === "string") {
-                const s = item.trim();
-                return s ? { key: s, label: s } : null;
-              }
-              if (item && typeof item === "object") {
-                const obj = item as Partial<CollectFieldSpec>;
-                const key = String(obj.key ?? "").trim();
-                const label = String(obj.label ?? "").trim() || key;
-                return key ? { key, label } : null;
-              }
-              return null;
-            })
-            .filter((x): x is CollectFieldSpec => x !== null)
-        : DEFAULT_PREFS.collectFields,
-      profileUpdate:
-        parsed.profileUpdate && typeof parsed.profileUpdate === "object"
-          ? {
-              ...DEFAULT_PROFILE_UPDATE_PREF,
-              ...parsed.profileUpdate,
-              enabled: Boolean(parsed.profileUpdate.enabled),
-              update_avatar:
-                parsed.profileUpdate.update_avatar === undefined ? true : Boolean(parsed.profileUpdate.update_avatar),
-              update_nickname:
-                parsed.profileUpdate.update_nickname === undefined
-                  ? true
-                  : Boolean(parsed.profileUpdate.update_nickname),
-              avatar_mode: parsed.profileUpdate.avatar_mode === "api" ? "api" : "pool",
-              nickname_mode:
-                parsed.profileUpdate.nickname_mode === "generate" ||
-                parsed.profileUpdate.nickname_mode === "custom_api"
-                  ? parsed.profileUpdate.nickname_mode
-                  : "pool",
-              cleanup_avatar:
-                parsed.profileUpdate.cleanup_avatar === undefined
-                  ? true
-                  : Boolean(parsed.profileUpdate.cleanup_avatar),
-            }
-          : DEFAULT_PROFILE_UPDATE_PREF,
-      previewMaxSize: parsed.previewMaxSize ? String(parsed.previewMaxSize) : DEFAULT_PREFS.previewMaxSize,
-      previewMaxFps: parsed.previewMaxFps ? String(parsed.previewMaxFps) : DEFAULT_PREFS.previewMaxFps,
-      previewBitrate: parsed.previewBitrate !== undefined ? String(parsed.previewBitrate) : DEFAULT_PREFS.previewBitrate,
-      showTelemetry: typeof parsed.showTelemetry === "boolean" ? parsed.showTelemetry : DEFAULT_PREFS.showTelemetry,
-      inputFocusDir: parsed.inputFocusDir === "left" ? "left" : "center",
-      themeMode:
-        parsed.themeMode === "light" || parsed.themeMode === "dark" || parsed.themeMode === "system"
-          ? parsed.themeMode
-          : DEFAULT_PREFS.themeMode,
-    };
+    return normalizePrefs(JSON.parse(raw));
   } catch {
     return DEFAULT_PREFS;
   }
@@ -178,10 +190,14 @@ function loadInitialPrefs(): PreferencesState {
 export function usePreferences(presets: ProviderPreset[]) {
   const [prefs, setPrefs] = useState<PreferencesState>(loadInitialPrefs);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
+  const [serverSyncReady, setServerSyncReady] = useState(false);
   const resolvedTheme = resolveTheme(prefs.themeMode, systemTheme);
   const hadStoredPrefsRef = useRef<boolean>(hasSavedPrefsInStorage());
+  const serverHasPrefsRef = useRef<boolean>(false);
   const userTouchedModelRef = useRef<boolean>(false);
   const autoSelectedLocalRef = useRef<boolean>(false);
+  const dirtyFieldsRef = useRef<Set<keyof PreferencesState>>(new Set());
+  const skipNextPutRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -197,6 +213,44 @@ export function usePreferences(presets: ProviderPreset[]) {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await api<{ preferences: Record<string, unknown> | null }>("/api/preferences");
+        if (cancelled) return;
+        if (res.preferences && typeof res.preferences === "object") {
+          const serverPrefs = normalizePrefs(res.preferences);
+          serverHasPrefsRef.current = true;
+          hadStoredPrefsRef.current = true;
+          if (dirtyFieldsRef.current.size === 0) {
+            skipNextPutRef.current = true;
+          }
+          setPrefs((prev) => {
+            if (dirtyFieldsRef.current.size === 0) return serverPrefs;
+            const merged = { ...serverPrefs };
+            for (const key of dirtyFieldsRef.current) {
+              (merged as Record<string, unknown>)[key] = prev[key];
+            }
+            return merged;
+          });
+        } else if (!hadStoredPrefsRef.current && dirtyFieldsRef.current.size === 0) {
+          // 全新环境（服务端与本地均无历史配置），等待预设发现后再按需落库
+          skipNextPutRef.current = true;
+        }
+      } catch {
+        // 服务端不可用时退回 localStorage
+      } finally {
+        if (!cancelled) {
+          setServerSyncReady(true);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof document !== "undefined") {
       document.documentElement.dataset.inputFocusDir = prefs.inputFocusDir;
       document.documentElement.dataset.themeMode = prefs.themeMode;
@@ -207,13 +261,32 @@ export function usePreferences(presets: ProviderPreset[]) {
     } catch {
       // ignore storage errors
     }
-  }, [prefs, resolvedTheme]);
+    if (!serverSyncReady) return;
+    if (skipNextPutRef.current) {
+      skipNextPutRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void api("/api/preferences", {
+        method: "PUT",
+        body: JSON.stringify({ preferences: prefs }),
+      }).catch(() => {
+        // ignore transient sync error
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [prefs, resolvedTheme, serverSyncReady]);
 
   useEffect(() => {
-    if (!presets.length) return;
+    if (!presets.length || !serverSyncReady) return;
     setPrefs((prev) => {
-      // On a fresh browser session (no stored prefs yet), prefer an auto-discovered local/env VLM preset.
-      if (!hadStoredPrefsRef.current && !userTouchedModelRef.current && !autoSelectedLocalRef.current) {
+      // On a fresh session (no stored prefs in DB or localStorage), prefer an auto-discovered local/env VLM preset.
+      if (
+        !hadStoredPrefsRef.current &&
+        !serverHasPrefsRef.current &&
+        !userTouchedModelRef.current &&
+        !autoSelectedLocalRef.current
+      ) {
         const discovered = presets.find((p) => p.source === "local_service" || p.source === "env");
         if (discovered) {
           autoSelectedLocalRef.current = true;
@@ -247,9 +320,10 @@ export function usePreferences(presets: ProviderPreset[]) {
         model: prev.model || first.default_model,
       };
     });
-  }, [presets]);
+  }, [presets, serverSyncReady]);
 
   const updatePref = useCallback(<K extends keyof PreferencesState>(key: K, value: PreferencesState[K]) => {
+    dirtyFieldsRef.current.add(key);
     if (key === "provider" || key === "model" || key === "baseUrl" || key === "apiKey") {
       userTouchedModelRef.current = true;
     }
@@ -259,10 +333,13 @@ export function usePreferences(presets: ProviderPreset[]) {
   const selectProvider = useCallback(
     (providerId: string) => {
       userTouchedModelRef.current = true;
+      dirtyFieldsRef.current.add("provider");
       if (providerId === "custom") {
         setPrefs((prev) => ({ ...prev, provider: "custom" }));
         return;
       }
+      dirtyFieldsRef.current.add("baseUrl");
+      dirtyFieldsRef.current.add("model");
       const preset = presets.find((p) => p.id === providerId);
       setPrefs((prev) => ({
         ...prev,
@@ -275,6 +352,11 @@ export function usePreferences(presets: ProviderPreset[]) {
   );
 
   const resetSafetyDefaults = useCallback(() => {
+    dirtyFieldsRef.current.add("maxSteps");
+    dirtyFieldsRef.current.add("maxDuration");
+    dirtyFieldsRef.current.add("maxSameScreen");
+    dirtyFieldsRef.current.add("stepDelay");
+    dirtyFieldsRef.current.add("confirmSensitive");
     setPrefs((prev) => ({
       ...prev,
       maxSteps: DEFAULT_PREFS.maxSteps,

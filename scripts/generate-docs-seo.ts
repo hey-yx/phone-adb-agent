@@ -13,11 +13,6 @@ function normalizeDocsSiteUrl(raw?: string): string {
   return val.endsWith("/") ? val : `${val}/`;
 }
 
-function normalizeAppSiteUrl(raw?: string): string {
-  const val = (raw || "https://hey-yx.com/phoneagent").trim();
-  return val.replace(/\/+$/, "");
-}
-
 interface GuideEntry {
   slug: string;
   group: string;
@@ -31,8 +26,10 @@ const GUIDE_GROUPS: GuideEntry[] = [
   { slug: "first-task", group: "核心功能教程" },
   { slug: "loop-and-ip", group: "核心功能教程" },
   { slug: "data-collection", group: "核心功能教程" },
+  { slug: "data-center", group: "核心功能教程" },
   { slug: "personas", group: "核心功能教程" },
   { slug: "profile-assets", group: "核心功能教程" },
+  { slug: "ai-config", group: "核心功能教程" },
   { slug: "multi-device", group: "核心功能教程" },
   { slug: "architecture-comparison", group: "架构对比与排障" },
   { slug: "safety", group: "架构对比与排障" },
@@ -137,7 +134,6 @@ function buildRobotsTxt(docsSiteUrl: string): string {
 
 function main() {
   const docsSiteUrl = normalizeDocsSiteUrl(process.env.DOCS_SITE_URL);
-  const appSiteUrl = normalizeAppSiteUrl(process.env.APP_SITE_URL);
 
   mkdirSync(PUBLIC_DIR, { recursive: true });
 

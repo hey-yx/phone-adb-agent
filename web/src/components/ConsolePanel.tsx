@@ -62,6 +62,7 @@ interface ConsolePanelProps {
   onSaveTemplate: (onEmptyError: (msg: string) => void) => void;
   onApplyTemplate: (tpl: SavedTaskRecord) => void;
   onManageTemplates: () => void;
+  onManagePersonas: () => void;
   onOpenCollected: () => void;
   onClearLogs: () => void;
   onSwitchTab: (tab: TabId) => void;
@@ -117,6 +118,7 @@ export function ConsolePanel({
   onSaveTemplate,
   onApplyTemplate,
   onManageTemplates,
+  onManagePersonas,
   onOpenCollected,
   onClearLogs,
   onSwitchTab,
@@ -205,17 +207,23 @@ export function ConsolePanel({
   const loopConfigured = prefs.loopMode !== "once";
   const personaConfigured = Boolean(activePersona || activeLibrary || prefs.promoIntent.trim());
   const collectConfigured = Boolean(activeCollectTemplate || prefs.collectFields.length > 0);
-  const selectedTemplate = selectedTemplateId
-    ? savedTasks.find((t) => String(t.id) === selectedTemplateId) ?? null
-    : null;
-  const profileLockedByTemplate = Boolean(
-    selectedTemplate?.profile_update?.enabled &&
-      (selectedTemplate.profile_update.update_avatar || selectedTemplate.profile_update.update_nickname),
+  // 头像昵称注入仅由任务模板驱动：当前任务文本匹配到带注入的模板时才视为生效。
+  const profileLockedByTemplate = savedTasks.some(
+    (t) =>
+      t.profile_update?.enabled &&
+      (t.profile_update.update_avatar || t.profile_update.update_nickname) &&
+      t.task === prefs.taskInput,
   );
   const profileConfigured = Boolean(
-    prefs.profileUpdate.enabled && (prefs.profileUpdate.update_avatar || prefs.profileUpdate.update_nickname),
+    profileLockedByTemplate &&
+      prefs.profileUpdate.enabled && (prefs.profileUpdate.update_avatar || prefs.profileUpdate.update_nickname),
   );
   const multiAppConfigured = prefs.appUserId.trim() !== "";
+  useEffect(() => {
+    if (!profileLockedByTemplate && prefs.profileUpdate.enabled && !running) {
+      updatePref("profileUpdate", { ...prefs.profileUpdate, enabled: false });
+    }
+  }, [profileLockedByTemplate, prefs.profileUpdate, running, updatePref]);
   const prevProfileConfiguredRef = useRef(profileConfigured);
   const prevProfilePulseSeqRef = useRef(profilePulseSeq);
 
@@ -257,7 +265,7 @@ export function ConsolePanel({
 
   const profileChipText = !profileConfigured
     ? "头像昵称"
-    : `资料：${[prefs.profileUpdate.update_avatar ? "头像" : "", prefs.profileUpdate.update_nickname ? "昵称" : ""].filter(Boolean).join("+")}`;
+    : `注入：${[prefs.profileUpdate.update_avatar ? "头像" : "", prefs.profileUpdate.update_nickname ? "昵称" : ""].filter(Boolean).join("+")}`;
 
   const multiAppChipText = multiAppConfigured ? `分身 #${prefs.appUserId}` : "应用空间：主应用";
 
@@ -557,6 +565,7 @@ export function ConsolePanel({
             )}
           </div>
 
+          {profileConfigured && (
           <div className={`console-opt-pill${profileAttention ? " is-attention" : ""}`}>
             <button
               type="button"
@@ -580,6 +589,7 @@ export function ConsolePanel({
               </button>
             )}
           </div>
+          )}
 
           {deviceUsers.length > 1 && (
             <div className="console-opt-pill">
@@ -626,7 +636,7 @@ export function ConsolePanel({
             },
             profile: {
               title: "头像与昵称注入",
-              subtitle: "无需手机打开网站，直接推送头像或注入目标昵称",
+              subtitle: "通过 adb 命令直接把头像推送到手机相册，并将目标昵称注入给 AI 填写",
             },
             multiapp: {
               title: "应用分身空间（多开）",
@@ -636,7 +646,7 @@ export function ConsolePanel({
           const meta = modalMeta[renderedDrawerModal];
           const secondaryAction =
             renderedDrawerModal === "persona"
-              ? { label: "管理人设与话术库 →", onClick: () => { setOpenDrawer(null); onSwitchTab("personas"); } }
+              ? { label: "管理人设与话术库 →", onClick: () => { setOpenDrawer(null); onManagePersonas(); } }
               : renderedDrawerModal === "collect"
                 ? { label: "管理采集限制 →", onClick: () => { setOpenDrawer(null); onManageCollectTemplates(); } }
                 : renderedDrawerModal === "profile"

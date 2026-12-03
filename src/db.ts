@@ -230,6 +230,8 @@ export interface TaskRunRecord {
   collect_template_id: number | null;
   collect_template_name: string;
   collect_fields: CollectFieldSpec[];
+  recording_available: boolean;
+  trace_available: boolean;
   started_at: string;
   ended_at: string | null;
 }
@@ -315,6 +317,38 @@ export interface CollectedPostRecord {
   created_at: string;
 }
 
+export interface RunStatRow {
+  key: string;
+  runs: number;
+  finished: number;
+  interrupted: number;
+  running: number;
+  steps: number;
+  /** Sum of durations of runs that have ended (seconds). */
+  duration_sec: number;
+  /** Number of runs contributing to duration_sec. */
+  timed_runs: number;
+}
+
+export interface RunStats {
+  daily: RunStatRow[];
+  by_device: RunStatRow[];
+  top_tasks: RunStatRow[];
+  total: RunStatRow;
+}
+
+export interface UsageRow {
+  key: string;
+  ws_bytes: number;
+  stream_secs: number;
+  llm_calls: number;
+  llm_errors: number;
+  llm_req_bytes: number;
+  llm_resp_bytes: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -355,10 +389,12 @@ function hydrateSavedTask(row: Record<string, unknown>): SavedTaskRecord {
 }
 
 function hydrateTaskRun(row: Record<string, unknown>): TaskRunRecord {
-  const { collect_fields_json, ...rest } = row;
+  const { collect_fields_json, recording_available, trace_available, ...rest } = row;
   return {
-    ...(rest as unknown as Omit<TaskRunRecord, "collect_fields">),
+    ...(rest as unknown as Omit<TaskRunRecord, "collect_fields" | "recording_available" | "trace_available">),
     collect_fields: parseCollectFieldsJson(collect_fields_json),
+    recording_available: Boolean(recording_available),
+    trace_available: Boolean(trace_available),
   };
 }
 
@@ -473,6 +509,20 @@ export class AppDatabase {
         codec TEXT NOT NULL DEFAULT '',
         ffmpeg_active INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS usage_daily (
+        day TEXT NOT NULL,
+        serial TEXT NOT NULL,
+        ws_bytes INTEGER NOT NULL DEFAULT 0,
+        stream_secs INTEGER NOT NULL DEFAULT 0,
+        llm_calls INTEGER NOT NULL DEFAULT 0,
+        llm_errors INTEGER NOT NULL DEFAULT 0,
+        llm_req_bytes INTEGER NOT NULL DEFAULT 0,
+        llm_resp_bytes INTEGER NOT NULL DEFAULT 0,
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, serial)
       );
 
       CREATE INDEX IF NOT EXISTS idx_task_events_run_id ON task_events(run_id);
@@ -646,6 +696,12 @@ export class AppDatabase {
     }
     if (!runColNames.has("collect_template_name")) {
       this.db.exec("ALTER TABLE task_runs ADD COLUMN collect_template_name TEXT NOT NULL DEFAULT '';");
+    }
+    if (!runColNames.has("recording_available")) {
+      this.db.exec("ALTER TABLE task_runs ADD COLUMN recording_available INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!runColNames.has("trace_available")) {
+      this.db.exec("ALTER TABLE task_runs ADD COLUMN trace_available INTEGER NOT NULL DEFAULT 0;");
     }
 
     const eventCols = this.db.query("PRAGMA table_info(task_events)").all() as Array<{ name: string }>;
@@ -1249,6 +1305,135 @@ export class AppDatabase {
     };
   }
 
+  addUsage(
+    serial: string,
+    d: {
+      ws_bytes?: number;
+      stream_secs?: number;
+      llm_calls?: number;
+      ok?: boolean;
+      req_bytes?: number;
+      resp_bytes?: number;
+      prompt_tokens?: number;
+      completion_tokens?: number;
+    },
+  ): void {
+    const t = new Date();
+    const day = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+    this.db
+      .query(
+        `INSERT INTO usage_daily (day, serial, ws_bytes, stream_secs, llm_calls, llm_errors, llm_req_bytes, llm_resp_bytes, prompt_tokens, completion_tokens)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(day, serial) DO UPDATE SET
+           ws_bytes = ws_bytes + excluded.ws_bytes,
+           stream_secs = stream_secs + excluded.stream_secs,
+           llm_calls = llm_calls + excluded.llm_calls,
+           llm_errors = llm_errors + excluded.llm_errors,
+           llm_req_bytes = llm_req_bytes + excluded.llm_req_bytes,
+           llm_resp_bytes = llm_resp_bytes + excluded.llm_resp_bytes,
+           prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+           completion_tokens = completion_tokens + excluded.completion_tokens`,
+      )
+      .run(
+        day,
+        serial,
+        Math.round(d.ws_bytes ?? 0),
+        d.stream_secs ?? 0,
+        d.llm_calls ?? 0,
+        d.llm_calls && d.ok === false ? 1 : 0,
+        Math.round(d.req_bytes ?? 0),
+        Math.round(d.resp_bytes ?? 0),
+        Math.round(d.prompt_tokens ?? 0),
+        Math.round(d.completion_tokens ?? 0),
+      );
+  }
+
+  getUsageStats(days = 30): { daily: UsageRow[]; by_device: UsageRow[]; total: UsageRow } {
+    const n = Math.max(1, Math.min(365, Math.round(days)));
+    const since = new Date(Date.now() - (n - 1) * 86400_000);
+    const sinceDay = `${since.getFullYear()}-${String(since.getMonth() + 1).padStart(2, "0")}-${String(since.getDate()).padStart(2, "0")}`;
+    const cols = `COALESCE(SUM(ws_bytes),0) AS ws_bytes, COALESCE(SUM(stream_secs),0) AS stream_secs,
+      COALESCE(SUM(llm_calls),0) AS llm_calls, COALESCE(SUM(llm_errors),0) AS llm_errors,
+      COALESCE(SUM(llm_req_bytes),0) AS llm_req_bytes, COALESCE(SUM(llm_resp_bytes),0) AS llm_resp_bytes,
+      COALESCE(SUM(prompt_tokens),0) AS prompt_tokens, COALESCE(SUM(completion_tokens),0) AS completion_tokens`;
+    const daily = this.db
+      .query(`SELECT day AS key, ${cols} FROM usage_daily WHERE day >= ? GROUP BY day ORDER BY day`)
+      .all(sinceDay) as UsageRow[];
+    const by_device = this.db
+      .query(`SELECT serial AS key, ${cols} FROM usage_daily WHERE day >= ? GROUP BY serial ORDER BY SUM(ws_bytes + llm_req_bytes + llm_resp_bytes) DESC`)
+      .all(sinceDay) as UsageRow[];
+    const total = this.db.query(`SELECT 'total' AS key, ${cols} FROM usage_daily WHERE day >= ?`).get(sinceDay) as UsageRow;
+    return { daily, by_device, total };
+  }
+
+  getRunStats(days = 30): RunStats {
+    const n = Math.max(1, Math.min(365, Math.round(days)));
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - (n - 1));
+    const rows = this.db
+      .query("SELECT serial, task, status, total_steps, started_at, ended_at FROM task_runs WHERE started_at >= ?")
+      .all(start.toISOString()) as Array<{
+      serial: string;
+      task: string;
+      status: string;
+      total_steps: number;
+      started_at: string;
+      ended_at: string | null;
+    }>;
+    const dayKey = (iso: string) => {
+      const t = new Date(iso);
+      return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+    };
+    const blank = (key: string): RunStatRow => ({
+      key,
+      runs: 0,
+      finished: 0,
+      interrupted: 0,
+      running: 0,
+      steps: 0,
+      duration_sec: 0,
+      timed_runs: 0,
+    });
+    const add = (m: Map<string, RunStatRow>, key: string, r: (typeof rows)[number]) => {
+      const row = m.get(key) ?? blank(key);
+      row.runs++;
+      if (r.status === "finished") row.finished++;
+      else if (r.status === "interrupted") row.interrupted++;
+      else row.running++;
+      row.steps += r.total_steps || 0;
+      if (r.ended_at) {
+        const sec = (Date.parse(r.ended_at) - Date.parse(r.started_at)) / 1000;
+        if (Number.isFinite(sec) && sec >= 0) {
+          row.duration_sec += sec;
+          row.timed_runs++;
+        }
+      }
+      m.set(key, row);
+    };
+    const daily = new Map<string, RunStatRow>();
+    const byDevice = new Map<string, RunStatRow>();
+    const byTask = new Map<string, RunStatRow>();
+    const total = new Map<string, RunStatRow>();
+    for (const r of rows) {
+      add(daily, dayKey(r.started_at), r);
+      add(byDevice, r.serial, r);
+      add(byTask, r.task.trim().slice(0, 60), r);
+      add(total, "total", r);
+    }
+    const sortKey = (a: RunStatRow, b: RunStatRow) => (a.key < b.key ? -1 : 1);
+    return {
+      daily: [...daily.values()].sort(sortKey),
+      by_device: [...byDevice.values()].sort((a, b) => b.runs - a.runs),
+      top_tasks: [...byTask.values()].sort((a, b) => b.runs - a.runs).slice(0, 8),
+      total: total.get("total") ?? blank("total"),
+    };
+  }
+
+  clearUsageStats(): void {
+    this.db.query("DELETE FROM usage_daily").run();
+  }
+
   clearStreamTelemetry(): void {
     this.db.query("DELETE FROM stream_telemetry").run();
   }
@@ -1310,6 +1495,12 @@ export class AppDatabase {
     return this.db
       .query("SELECT * FROM task_events WHERE run_id = ? ORDER BY id ASC LIMIT ?")
       .all(runId, limit) as TaskEventRecord[];
+  }
+
+  setTaskRunRecording(runId: number, videoAvailable: boolean, traceAvailable: boolean): void {
+    this.db
+      .query("UPDATE task_runs SET recording_available = ?, trace_available = ? WHERE id = ?")
+      .run(videoAvailable ? 1 : 0, traceAvailable ? 1 : 0, runId);
   }
 
   deleteTaskRun(runId: number): "deleted" | "not_found" | "running" {
@@ -1381,50 +1572,67 @@ export class AppDatabase {
     previousPayload?: CollectedPostPayload;
   }): { record: CollectedPostRecord; inserted: boolean } {
     const p = input.payload;
-    const title = (p.title ?? "").trim();
-    const author = (p.author ?? "").trim();
-    const content = (p.content ?? "").trim();
-    const appPkg = (p.app_package ?? "").trim();
-    let existing: CollectedPostRecord | null = null;
-    if (title && author) {
-      existing = this.db
-        .query(
-          `SELECT * FROM collected_posts
-           WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
-             AND LOWER(TRIM(title)) = LOWER(?) AND LOWER(TRIM(author)) = LOWER(?)
-           ORDER BY id DESC LIMIT 1`,
-        )
-        .get(input.run_id, appPkg, title, author) as CollectedPostRecord | null;
-    } else if (title && content) {
-      existing = this.db
-        .query(
-          `SELECT * FROM collected_posts
-           WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
-             AND LOWER(TRIM(title)) = LOWER(?) AND LOWER(TRIM(content)) = LOWER(?)
-           ORDER BY id DESC LIMIT 1`,
-        )
-        .get(input.run_id, appPkg, title, content) as CollectedPostRecord | null;
-    } else if (content) {
-      existing = this.db
-        .query(
-          `SELECT * FROM collected_posts
-           WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
-             AND LOWER(TRIM(content)) = LOWER(?)
-           ORDER BY id DESC LIMIT 1`,
-        )
-        .get(input.run_id, appPkg, content) as CollectedPostRecord | null;
-    } else {
-      const matchPayloads = input.previousPayload ? [input.previousPayload, p] : [p];
-      for (const candidate of matchPayloads) {
-        existing = this.db
+    const findExistingRow = (candidate: CollectedPostPayload): CollectedPostRecord | null => {
+      const title = (candidate.title ?? "").trim();
+      const author = (candidate.author ?? "").trim();
+      const content = (candidate.content ?? "").trim();
+      const appPkg = (candidate.app_package ?? "").trim();
+      if (title && author) {
+        return this.db
           .query(
             `SELECT * FROM collected_posts
-             WHERE run_id = ? AND raw_json = ?
+             WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
+               AND LOWER(TRIM(title)) = LOWER(?) AND LOWER(TRIM(author)) = LOWER(?)
              ORDER BY id DESC LIMIT 1`,
           )
-          .get(input.run_id, JSON.stringify(candidate)) as CollectedPostRecord | null;
-        if (existing) break;
+          .get(input.run_id, appPkg, title, author) as CollectedPostRecord | null;
       }
+      if (title && content) {
+        return this.db
+          .query(
+            `SELECT * FROM collected_posts
+             WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
+               AND LOWER(TRIM(title)) = LOWER(?) AND LOWER(TRIM(content)) = LOWER(?)
+             ORDER BY id DESC LIMIT 1`,
+          )
+          .get(input.run_id, appPkg, title, content) as CollectedPostRecord | null;
+      }
+      if (content) {
+        return this.db
+          .query(
+            `SELECT * FROM collected_posts
+             WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
+               AND LOWER(TRIM(content)) = LOWER(?)
+             ORDER BY id DESC LIMIT 1`,
+          )
+          .get(input.run_id, appPkg, content) as CollectedPostRecord | null;
+      }
+      for (const entKey of ["shop", "name", "device_model", "item_name", "song_name"] as const) {
+        const entVal = String(candidate[entKey] ?? "").trim();
+        if (entVal) {
+          const hit = this.db
+            .query(
+              `SELECT * FROM collected_posts
+               WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
+                 AND LOWER(TRIM(COALESCE(json_extract(raw_json, '$.${entKey}'), ''))) = LOWER(?)
+               ORDER BY id DESC LIMIT 1`,
+            )
+            .get(input.run_id, appPkg, entVal) as CollectedPostRecord | null;
+          if (hit) return hit;
+        }
+      }
+      return this.db
+        .query(
+          `SELECT * FROM collected_posts
+           WHERE run_id = ? AND raw_json = ?
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(input.run_id, JSON.stringify(candidate)) as CollectedPostRecord | null;
+    };
+
+    let existing = findExistingRow(p);
+    if (!existing && input.previousPayload) {
+      existing = findExistingRow(input.previousPayload);
     }
     if (!existing) {
       return { record: this.saveCollectedPost(input), inserted: true };
@@ -1449,6 +1657,8 @@ export class AppDatabase {
       return JSON.stringify(merged);
     };
 
+    const nextTitle = pickText(existing.title, p.title, true);
+    const nextAuthor = pickText(existing.author, p.author);
     const nextKeyword = pickText(existing.keyword, p.keyword);
     const nextNoteType = pickText(existing.note_type, p.note_type);
     const nextContent = pickText(existing.content, p.content, true);
@@ -1468,10 +1678,15 @@ export class AppDatabase {
     }
     for (const [k, v] of Object.entries(p)) {
       if (v === undefined || v === null) continue;
-      if (!(k in mergedRaw) || !mergedRaw[k]) {
+      const oldRaw = mergedRaw[k];
+      if (!(k in mergedRaw) || !oldRaw) {
+        mergedRaw[k] = v;
+      } else if (typeof v === "string" && typeof oldRaw === "string" && v.trim().length > oldRaw.trim().length) {
         mergedRaw[k] = v;
       }
     }
+    if (nextTitle) mergedRaw.title = nextTitle;
+    if (nextAuthor) mergedRaw.author = nextAuthor;
     if (nextKeyword) mergedRaw.keyword = nextKeyword;
     if (nextNoteType) mergedRaw.note_type = nextNoteType;
     if (nextContent) mergedRaw.content = nextContent;
@@ -1485,11 +1700,13 @@ export class AppDatabase {
     this.db
       .query(
         `UPDATE collected_posts
-         SET keyword = ?, note_type = ?, content = ?, tags_json = ?, likes = ?, collects = ?,
+         SET title = ?, author = ?, keyword = ?, note_type = ?, content = ?, tags_json = ?, likes = ?, collects = ?,
              comments_count = ?, publish_info = ?, comments_json = ?, raw_json = ?
          WHERE id = ?`,
       )
       .run(
+        nextTitle,
+        nextAuthor,
         nextKeyword,
         nextNoteType,
         nextContent,
@@ -2176,5 +2393,29 @@ export class AppDatabase {
       added_collect_templates: collectRes.added,
       added_saved_tasks: taskRes.added,
     };
+  }
+
+  getUiPreferences(): Record<string, unknown> | null {
+    const row = this.db
+      .query("SELECT value FROM app_meta WHERE key = 'ui_preferences_v1'")
+      .get() as { value: string } | null;
+    if (!row?.value) return null;
+    try {
+      const parsed = JSON.parse(row.value) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  saveUiPreferences(prefs: Record<string, unknown>): Record<string, unknown> {
+    const normalized = prefs && typeof prefs === "object" && !Array.isArray(prefs) ? prefs : {};
+    this.db
+      .query("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('ui_preferences_v1', ?)")
+      .run(JSON.stringify(normalized));
+    return normalized;
   }
 }

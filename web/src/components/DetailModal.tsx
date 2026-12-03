@@ -23,6 +23,7 @@ import type {
 } from "../types";
 import { buildCollectedDetailPairs, buildDynamicCollectedTable, formatAppPackageName, formatCollectedAsText, formatCollectedFieldValue, parseCollectedPost } from "../utils/collected";
 import { BaseModal, useModalPresence } from "./BaseModal";
+import { RunReplayPlayer } from "./RunReplayPlayer";
 import { CollectFieldsEditor } from "./CollectFieldsEditor";
 import { TraceRow } from "./TraceRow";
 
@@ -1030,6 +1031,13 @@ export function DetailModal({
                 <span>{`提示：仅展示前 ${renderedModal.events.length} 条事件明细（总计 ${renderedModal.eventsTotal ?? renderedModal.events.length} 条）`}</span>
               )}
             </div>
+            {(renderedModal.run.recording_available || renderedModal.run.trace_available) && (
+              <RunReplayPlayer
+                runId={renderedModal.run.id}
+                recordingAvailable={renderedModal.run.recording_available}
+                traceAvailable={renderedModal.run.trace_available}
+              />
+            )}
             {renderedModal.collectedPosts &&
               renderedModal.collectedPosts.length > 0 &&
               (() => {

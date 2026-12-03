@@ -60,6 +60,17 @@ const APP_PACKAGE_ALIASES: Record<string, string> = {
   settings: "com.android.settings",
   闲鱼: "com.taobao.idlefish",
   idlefish: "com.taobao.idlefish",
+  flclash: "com.follow.clash",
+  flomo: "com.flomo.app",
+  浮墨笔记: "com.flomo.app",
+  qq音乐: "com.tencent.qqmusic",
+  qqmusic: "com.tencent.qqmusic",
+  oppo社区: "com.oppo.community",
+  youtube: "com.google.android.youtube",
+  twitter: "com.twitter.android",
+  x: "com.twitter.android",
+  便签: "com.coloros.note",
+  天气: "com.coloros.weather2",
 };
 
 const PACKAGE_DISPLAY_LABELS: Record<string, string> = {
@@ -128,7 +139,8 @@ export function parseLaunchAppTarget(appQuery: string): ParsedLaunchAppTarget {
   const multiPatterns = [
     /[（(]\s*(?:多开|分身|双开|副本|multiapp|dual|clone)\s*[）)]/gi,
     /^(?:多开|分身|双开)\s*[:：\-]?\s*/i,
-    /\s*[:：\-]?\s*(?:多开版?|分身版?|双开版?|副本|2)$/i,
+    /\s*[:：\-]?\s*(?:多开版?|分身版?|双开版?|副本)$/i,
+    /(?:\s*[:：\-]\s*2|\s+2|(?<=[\u4e00-\u9fff）)])2)$/i,
   ];
   for (const re of multiPatterns) {
     if (re.test(text)) {
@@ -699,7 +711,7 @@ export class ADBController {
             "-s",
             serial,
             "shell",
-            `pkill -f 'app_process / [U]iDumper' >/dev/null 2>&1 || true; CLASSPATH=${REMOTE_UI_DUMPER_JAR} exec app_process / UiDumper`,
+            `pkill -f '^app_process / UiDumper' >/dev/null 2>&1 || true; CLASSPATH=${REMOTE_UI_DUMPER_JAR} exec app_process / UiDumper`,
           ],
           { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
         );
@@ -1169,7 +1181,7 @@ export class ADBController {
       await this.clearInputText(serial);
     }
     if (!text) return;
-    const isAscii = [...text].every((c) => c.charCodeAt(0) < 128);
+    const isAscii = !text.includes("\n") && !text.includes("\r") && [...text].every((c) => c.charCodeAt(0) < 128);
     if (isAscii) {
       await this.runText(["shell", "input", "text", escapeAdbAsciiInput(text)], serial);
       return;

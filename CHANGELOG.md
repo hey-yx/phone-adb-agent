@@ -2,6 +2,30 @@
 
 本项目的所有重要变更都将记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- **数据中心与 ECharts 统计看板**
+  - 将原「历史记录」升级为 **数据中心**（`web/src/components/HistoryPanel.tsx`、`web/src/components/StatsPanel.tsx`、`web/src/components/EChart.tsx`），新增 **数据统计** 子页，支持近 7 / 30 / 90 天任务成功率、平均耗时/步数、投屏与模型流量、调用成功率及输入/输出 Token 趋势可视化与按设备明细表（`src/db.ts` `usage_daily`、`GET/DELETE /api/stats/usage`）。
+- **任务屏幕录像与触控轨迹回放**
+  - 新增 `RunRecorder`（`src/run-recorder.ts`）与详情弹窗内置播放器 `RunReplayPlayer`（`web/src/components/RunReplayPlayer.tsx`），在执行期间同步录制 `scrcpy` MP4 视频并采集高精度触控手势与步骤时间轴（`run_<id>.mp4` / `run_<id>.trace.json`），支持 `0.5x ~ 2.0x` 倍速播放、触控轨迹红圈与连线叠加、手势节点跳转及自动保留最近 20 条视频录像。
+  - 新增 `GET /api/history/runs/:id/trace` 与支持 HTTP `Range` 分片播放的 `GET /api/history/runs/:id/video`（`src/routes/history.ts`）。
+- **UI 偏好与配置服务端持久化**
+  - 新增 `GET /api/preferences` 与 `PUT /api/preferences`（`src/index.ts`、`src/db.ts`、`web/src/hooks/usePreferences.ts`），将模型配置与界面偏好写入 SQLite 持久化，跨刷新/重启保留。
+- **AI 一句话写入配置指南与测试任务种子集**
+  - 新增文档 [让 AI 一句话写入模板与配置](docs/guide/ai-config.md) 与 [数据中心与统计看板](docs/guide/data-center.md)，并新增完整测试任务种子集 `test-tasks.seed.json` 与 `bun run seed:test-tasks` 脚本。
+
+### 优化与修复
+
+- **信息架构与界面精简**
+  - 顶部主导航收拢为「控制台 / 设备管理 / 模板与资产 / 数据中心 / 模型设置」（`web/src/components/ShellHeader.tsx`），「人设话术」「采集限制」「任务模板」「资料素材」统一归入 **模板与资产**；同步更新全套 1600px 压缩优化后的新版界面截图与 VitePress 表格布局插件（`docs/.vitepress/table-layout.ts`）。
+- **Agent 跨步记忆、自检与控件树直采**
+  - 新增跨步 `memory` 工作记忆、通用页面作用域自检与纠错原则、`type` 动作支持 `element_id`/坐标聚焦与 `submit: true` 一键提交、`collect` 控件树直采与多屏评论增量去重，以及 2 步/3 步 ping-pong 循环检测（`src/agent.ts`、`src/safety.ts`）。
+  - 优化 `scrcpy` 滑动曲线（缓动 + 弧线微扰 + 抬手停顿抑制惯性飞页）并按滑动距离动态计算耗时。
+- **模型预设与 DashScope 思考参数适配**
+  - 阿里云百炼预设升级为 `qwen3.8-flash`、`qwen3.7-flash`、`qwen3.7-plus`、`qwen4-max`，并新增 `isDashScopeEndpoint` / `buildReasoningRequestParams` 自动映射 `enable_thinking` 与 `thinking_budget`（`src/config.ts`、`src/agent.ts`）。
+
 ## [0.2.0] - 2026-11-28
 
 本次版本聚焦于**人设与评论内容库、账号资料自动更新（头像/昵称池）、自定义采集限制、Agent 控机稳定性优化**以及**内置 VitePress 使用文档站**。
@@ -49,6 +73,30 @@
 # Changelog
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- **Data Center & ECharts Analytics Dashboard**
+  - Upgraded History into the **Data Center** (`web/src/components/HistoryPanel.tsx`, `web/src/components/StatsPanel.tsx`, `web/src/components/EChart.tsx`) with a **Stats** sub-tab showing 7/30/90-day run success rate, average duration/steps, scrcpy stream traffic, VLM call success rate, and input/output token trends (`usage_daily` in `src/db.ts`, `GET/DELETE /api/stats/usage`).
+- **Task Screen Recording & Touch Trajectory Replay**
+  - Added `RunRecorder` (`src/run-recorder.ts`) and `RunReplayPlayer` (`web/src/components/RunReplayPlayer.tsx`) to capture `scrcpy` MP4 video alongside synchronized touch gesture trajectories and step timelines (`run_<id>.mp4` / `run_<id>.trace.json`), supporting `0.5x–2.0x` playback, trajectory overlay toggle, gesture-chip seeking, and automatic retention of the newest 20 MP4 recordings.
+  - Added `GET /api/history/runs/:id/trace` and HTTP `Range`-capable `GET /api/history/runs/:id/video` routes (`src/routes/history.ts`).
+- **Server-Side UI Preferences Persistence**
+  - Added `GET/PUT /api/preferences` (`src/index.ts`, `src/db.ts`, `web/src/hooks/usePreferences.ts`) to persist UI preferences and model settings in SQLite.
+- **AI Config Docs & QA Seed Suite**
+  - Added `docs/guide/ai-config.md` and `docs/guide/data-center.md`, plus `test-tasks.seed.json` and the `bun run seed:test-tasks` script.
+
+### Changed & Fixed
+
+- **UI Navigation & Documentation Polish**
+  - Consolidated top-level navigation into Console, Devices, Templates & Assets, Data Center, and Model Settings (`web/src/components/ShellHeader.tsx`), updated compressed UI screenshots, and added `docs/.vitepress/table-layout.ts`.
+- **Agent Execution Intelligence & Loop Safeguards**
+  - Added cross-step working `memory`, general page-scope self-check rules, one-step `type` focus + `submit: true`, UI-tree direct extraction for `collect` with multi-screen comment deduplication, and 2-step/3-step ping-pong loop detection (`src/agent.ts`, `src/safety.ts`).
+  - Improved `scrcpy` swipe easing/arc/dwell physics to reduce fling overshoot.
+- **Model Presets & DashScope Reasoning Adapter**
+  - Updated Alibaba Cloud DashScope presets (`qwen3.8-flash`, `qwen3.7-flash`, `qwen3.7-plus`, `qwen4-max`) and mapped unified `reasoningEffort` to DashScope `enable_thinking` / `thinking_budget` (`src/config.ts`, `src/agent.ts`).
 
 ## [0.2.0] - 2026-11-28
 

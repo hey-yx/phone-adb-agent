@@ -19,10 +19,9 @@ interface ShellHeaderProps {
 const TABS: Array<{ id: TabId; domId: string; panelId: string; label: string }> = [
   { id: "console", domId: "tabConsole", panelId: "panelConsole", label: "控制台" },
   { id: "devices", domId: "tabDevices", panelId: "panelDevices", label: "设备管理" },
+  { id: "templates", domId: "tabTemplates", panelId: "panelTemplates", label: "模板与资产" },
+  { id: "history", domId: "tabHistory", panelId: "panelHistory", label: "数据中心" },
   { id: "settings", domId: "tabSettings", panelId: "panelSettings", label: "模型设置" },
-  { id: "templates", domId: "tabTemplates", panelId: "panelTemplates", label: "任务模板" },
-  { id: "personas", domId: "tabPersonas", panelId: "panelPersonas", label: "人设评论" },
-  { id: "history", domId: "tabHistory", panelId: "panelHistory", label: "历史记录" },
 ];
 
 const THEME_CYCLE: ThemeMode[] = ["system", "light", "dark"];

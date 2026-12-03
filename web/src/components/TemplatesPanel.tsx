@@ -1,25 +1,20 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
-import { api, fmtLoopMode, fmtTime } from "../api/client";
+import { api, fmtLoopMode } from "../api/client";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import type {
   AvatarProviderMeta,
   CollectFieldSpec,
-  CollectedPostRecord,
   CollectionTemplateRecord,
+  CommentLibraryRecord,
   NicknameStyleMeta,
   PersonaRecord,
   SavedTaskRecord,
   TabId,
   TemplatesSubTab,
 } from "../types";
-import {
-  formatAppPackageName,
-  formatCollectedAsText,
-  formatCollectedFieldValue,
-  parseCollectedPost,
-} from "../utils/collected";
 import { BaseModal, useModalPresence } from "./BaseModal";
 import { CollectFieldsEditor } from "./CollectFieldsEditor";
+import { PersonasPanel } from "./PersonasPanel";
 import { ProfileAssetsPanel } from "./ProfileAssetsPanel";
 
 interface TemplatesPanelProps {
@@ -29,28 +24,29 @@ interface TemplatesPanelProps {
   onChangeSubTab: (tab: TemplatesSubTab) => void;
   savedTasks: SavedTaskRecord[];
   collectTemplates: CollectionTemplateRecord[];
-  collectedPosts: CollectedPostRecord[];
-  fieldLabelMap?: Record<string, string>;
   avatarProviders: AvatarProviderMeta[];
   nicknameStyles: NicknameStyleMeta[];
   personas: PersonaRecord[];
+  libraries: CommentLibraryRecord[];
+  activePersonaId: string;
+  activeLibraryId: string;
   apiKey: string;
   baseUrl: string;
   model: string;
   onRefresh: () => Promise<void>;
+  onRefreshPersonas: () => Promise<void>;
+  onApplyPersona: (persona: PersonaRecord) => void;
+  onApplyLibrary: (library: CommentLibraryRecord) => void;
   onSwitchTab: (tab: TabId) => void;
   onCreateTaskTemplate: () => void;
   onApplyTemplate: (tpl: SavedTaskRecord) => void;
   onOpenTemplateDetail: (tpl: SavedTaskRecord) => void;
   onEditTemplate: (tpl: SavedTaskRecord) => void;
   onDeleteSavedTask: (id: number) => Promise<void>;
-  onOpenCollectedDetail: (post: CollectedPostRecord) => void;
-  onDeleteCollectedPost: (id: number) => Promise<void>;
-  onClearCollectedPosts: () => Promise<void>;
   onNotify: (message: string, type?: "info" | "success" | "error") => void;
 }
 
-const SUB_TAB_ORDER: TemplatesSubTab[] = ["tasks", "collect", "collected", "profile"];
+const SUB_TAB_ORDER: TemplatesSubTab[] = ["tasks", "collect", "personas", "profile"];
 
 interface CollectTemplateFormState {
   mode: "closed" | "create" | "edit";
@@ -75,30 +71,29 @@ export function TemplatesPanel({
   onChangeSubTab,
   savedTasks,
   collectTemplates,
-  collectedPosts,
-  fieldLabelMap,
   avatarProviders,
   nicknameStyles,
   personas,
+  libraries,
+  activePersonaId,
+  activeLibraryId,
   apiKey,
   baseUrl,
   model,
   onRefresh,
+  onRefreshPersonas,
+  onApplyPersona,
+  onApplyLibrary,
   onSwitchTab,
   onCreateTaskTemplate,
   onApplyTemplate,
   onOpenTemplateDetail,
   onEditTemplate,
   onDeleteSavedTask,
-  onOpenCollectedDetail,
-  onDeleteCollectedPost,
-  onClearCollectedPosts,
   onNotify,
 }: TemplatesPanelProps) {
   const [subTabEnterDir, setSubTabEnterDir] = useState<"next" | "prev" | undefined>(undefined);
   const [taskQuery, setTaskQuery] = useState("");
-  const [collectedQuery, setCollectedQuery] = useState("");
-  const [copiedPostId, setCopiedPostId] = useState<number | null>(null);
   const [collectForm, setCollectForm] = useState<CollectTemplateFormState>(CLOSED_COLLECT_FORM);
   const { rendered: renderedCollectForm, phase: collectModalPhase } = useModalPresence(
     collectForm.mode === "closed" ? null : collectForm,
@@ -110,7 +105,7 @@ export function TemplatesPanel({
   const { listRef, indicatorRef, itemRefs } = useSlidingIndicator<TemplatesSubTab>(subTab, visible, [
     savedTasks.length,
     collectTemplates.length,
-    collectedPosts.length,
+    personas.length,
   ]);
 
   useEffect(() => {
@@ -145,13 +140,6 @@ export function TemplatesPanel({
     if (!q) return true;
     const hay = `${t.name} ${t.task}`.toLowerCase();
     return hay.includes(q);
-  });
-
-  const cq = collectedQuery.trim().toLowerCase();
-  const filteredCollected = collectedPosts.filter((p) => {
-    if (!cq) return true;
-    const hay = `${p.title} ${p.author} ${p.content} ${p.keyword} ${p.app_package} ${p.raw_json}`.toLowerCase();
-    return hay.includes(cq);
   });
 
   const openCreateCollectTemplate = () => {
@@ -271,13 +259,17 @@ export function TemplatesPanel({
     >
       <div className="view-header">
         <div>
-          <h1 className="view-title">任务模板与采集限制</h1>
+          <h1 className="view-title">模板与资产</h1>
           <p className="view-desc">
-            管理常用任务模板，并配置采集限制字段，让 AI 每次都按固定格式整理表格。
+            管理可复用的任务模板、采集限制字段、人设话术库与头像昵称素材。
           </p>
         </div>
         <div className="btn-group">
-          <button type="button" className="btn btn-sm btn-secondary" onClick={() => void onRefresh()}>
+          <button
+            type="button"
+            className="btn btn-sm btn-secondary"
+            onClick={() => void (subTab === "personas" ? onRefreshPersonas() : onRefresh())}
+          >
             刷新
           </button>
           <button type="button" className="btn btn-sm btn-primary" onClick={() => onSwitchTab("console")}>
@@ -292,7 +284,7 @@ export function TemplatesPanel({
         }}
         className="sub-tabs"
         role="tablist"
-        aria-label="模板管理分类切换"
+        aria-label="模板与资产分类切换"
         onKeyDown={handleSubTabsKeyDown}
       >
         <span ref={indicatorRef} className="sub-tab-indicator" aria-hidden="true" />
@@ -332,19 +324,19 @@ export function TemplatesPanel({
         </button>
         <button
           ref={(el) => {
-            itemRefs.current.collected = el;
+            itemRefs.current.personas = el;
           }}
           type="button"
           className="sub-tab"
           role="tab"
-          id="tplTabCollected"
-          tabIndex={subTab === "collected" ? 0 : -1}
-          aria-selected={subTab === "collected"}
-          onClick={() => switchSubTab("collected")}
+          id="tplTabPersonas"
+          tabIndex={subTab === "personas" ? 0 : -1}
+          aria-selected={subTab === "personas"}
+          onClick={() => switchSubTab("personas")}
         >
-          <span>采集数据</span>
-          <span className="sub-tab-count tabular" id="tplCountCollected">
-            {collectedPosts.length}
+          <span>人设话术</span>
+          <span className="sub-tab-count tabular" id="tplCountPersonas">
+            {personas.length}
           </span>
         </button>
         <button
@@ -359,7 +351,7 @@ export function TemplatesPanel({
           aria-selected={subTab === "profile"}
           onClick={() => switchSubTab("profile")}
         >
-          <span>资料素材库</span>
+          <span>头像昵称</span>
         </button>
       </div>
 
@@ -700,147 +692,21 @@ export function TemplatesPanel({
         </div>
       </div>
 
-      {/* Sub-view 3: Collected Data */}
-      <div
-        className="sub-view"
-        id="tplViewCollected"
-        hidden={subTab !== "collected"}
-        data-enter={subTab === "collected" ? subTabEnterDir : undefined}
-      >
-        <div className="table-toolbar">
-          <div className="toolbar-left">
-            <span className="field-control field-control-search">
-              <input
-                id="collectedSearchInput"
-                className="search-input"
-                type="search"
-                placeholder="搜索标题、正文、字段名、内容或应用…"
-                value={collectedQuery}
-                onChange={(e) => setCollectedQuery(e.target.value)}
-              />
-            </span>
-          </div>
-          <div className="toolbar-right">
-            <a
-              className="btn btn-sm btn-secondary"
-              href="/api/collected/export?format=csv"
-              download="collected-data.csv"
-            >
-              导出 CSV
-            </a>
-            <a
-              className="btn btn-sm btn-ghost"
-              href="/api/collected/export?format=json"
-              download="collected-data.json"
-            >
-              导出 JSON
-            </a>
-            <button type="button" className="btn btn-sm btn-ghost-muted" onClick={() => void onClearCollectedPosts()}>
-              清空数据
-            </button>
-          </div>
-        </div>
-
-        <div className="table-scroll">
-          <table className="bx-table bx-table-compact" aria-label="已采集的数据列表">
-            <thead>
-              <tr>
-                <th scope="col">ID</th>
-                <th scope="col">来源 / 分类</th>
-                <th scope="col">核心内容摘要</th>
-                <th scope="col">补充字段</th>
-                <th scope="col">采集时间</th>
-                <th scope="col" className="col-actions">
-                  操作
-                </th>
-              </tr>
-            </thead>
-            <tbody id="collectedPostsBody">
-              {!filteredCollected.length ? (
-                <tr className="row-empty">
-                  <td colSpan={6} className="table-empty-cell">
-                    {collectedPosts.length
-                      ? "当前筛选条件下无匹配数据"
-                      : "暂无采集数据（在任意任务中要求采集内容，结果会自动写入此处）"}
-                  </td>
-                </tr>
-              ) : (
-                filteredCollected.map((p) => {
-                  const parsed = parseCollectedPost(p, fieldLabelMap);
-                  const appLabel = formatAppPackageName(parsed.appPackage);
-                  const sourceText =
-                    [parsed.keyword, parsed.noteType, appLabel].filter(Boolean).join(" · ") || p.serial || "—";
-                  return (
-                    <tr
-                      key={p.id}
-                      className="is-clickable-row"
-                      onClick={() => {
-                        if (window.getSelection()?.toString()) return;
-                        onOpenCollectedDetail(p);
-                      }}
-                    >
-                      <td className="mono tabular" style={{ whiteSpace: "nowrap" }}>
-                        {`#${p.id}${p.run_id ? ` · R${p.run_id}` : ""}`}
-                      </td>
-                      <td>
-                        <div className="cell-ellipsis" title={sourceText}>
-                          {sourceText}
-                        </div>
-                      </td>
-                      <td>
-                        <div
-                          className="cell-ellipsis cell-ellipsis-task"
-                          title={formatCollectedFieldValue(parsed.mainSummary)}
-                        >
-                          {parsed.mainSummary}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="cell-ellipsis" title={parsed.extraSummary || ""}>
-                          {parsed.extraSummary || "—"}
-                        </div>
-                      </td>
-                      <td className="mono tabular" style={{ whiteSpace: "nowrap" }}>
-                        {fmtTime(p.created_at)}
-                      </td>
-                      <td className="col-actions" onClick={(e) => e.stopPropagation()}>
-                        <div className="btn-group-nowrap">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            onClick={() => onOpenCollectedDetail(p)}
-                          >
-                            详情
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            onClick={() => {
-                              const text = formatCollectedAsText(p, fieldLabelMap);
-                              void navigator.clipboard?.writeText(text).catch(() => {});
-                              setCopiedPostId(p.id);
-                              setTimeout(() => setCopiedPostId((cur) => (cur === p.id ? null : cur)), 1400);
-                            }}
-                          >
-                            {copiedPostId === p.id ? "已复制" : "复制"}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost-muted"
-                            onClick={() => void onDeleteCollectedPost(p.id)}
-                          >
-                            删除
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      {/* Sub-view 3: Personas & Comment Libraries */}
+      <PersonasPanel
+        embedded
+        visible={visible && subTab === "personas"}
+        enterDir={subTab === "personas" ? subTabEnterDir : undefined}
+        personas={personas}
+        libraries={libraries}
+        activePersonaId={activePersonaId}
+        activeLibraryId={activeLibraryId}
+        onRefresh={onRefreshPersonas}
+        onApplyPersona={onApplyPersona}
+        onApplyLibrary={onApplyLibrary}
+        onSwitchTab={onSwitchTab}
+        onNotify={onNotify}
+      />
 
       {/* Sub-view 4: Profile Assets Pool (Avatars & Douyin/XHS Nicknames) */}
       <div

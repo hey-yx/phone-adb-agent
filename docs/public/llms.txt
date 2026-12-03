@@ -18,10 +18,12 @@
 ## 核心功能教程
 
 - [控制台与首个任务指南](https://hey-yx.com/phoneagent/docs/guide/first-task) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/first-task.md)): 熟悉 Phone ADB Agent 左右分栏控制台（实时投屏触控、画质切换、息屏唤醒、执行轨迹审计），掌握编写高精度自然语言手机自动化指令及保存任务模板的技巧。
-- [循环任务与自动换 IP 教程](https://hey-yx.com/phoneagent/docs/guide/loop-and-ip) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/loop-and-ip.md)): 配置单次执行、指定轮数或无限循环调度与轮间等待时间，利用 USB 连接手机开关飞行模式自动切换移动流量公网 IP，并在历史记录中审计每次 IP 变更。
+- [循环任务与自动换 IP 教程](https://hey-yx.com/phoneagent/docs/guide/loop-and-ip) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/loop-and-ip.md)): 配置单次执行、指定轮数或无限循环调度与轮间等待时间，利用 USB 连接手机开关飞行模式自动切换移动流量公网 IP，并在数据中心中审计每次 IP 变更。
 - [结构化数据采集与 CSV / JSON 导出](https://hey-yx.com/phoneagent/docs/guide/data-collection) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/data-collection.md)): 通过自定义采集字段模板（英文键名与中文显示标签）规范 AI 从手机页面提取的数据结构，持久化存储到 SQLite，并支持格式化阅读、一键复制与 CSV / JSON 导出。
+- [数据中心与统计看板](https://hey-yx.com/phoneagent/docs/guide/data-center) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/data-center.md)): 在 Phone ADB Agent 数据中心统一查看任务成功率、投屏与模型 Token 流量统计、结构化采集数据导出、历史执行轨迹、设备与 IP 审计日志以及 scrcpy 画面诊断。
 - [人设与评论话术库管理](https://hey-yx.com/phoneagent/docs/guide/personas) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/personas.md)): 为不同手机账号定制人物风格、口吻准则与引导意图，批量导入带权重和场景标签的评论话术库，并在智能融合、纯 AI 现场写与仅从话术库选三种策略间灵活切换。
 - [账号资料自动更新（头像池与昵称池）](https://hey-yx.com/phoneagent/docs/guide/profile-assets) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/profile-assets.md)): 使用 Phone ADB Agent 内置资料素材库批量管理头像池（DiceBear 离线插画、Picsum 实拍、RoboHash 猫咪、自定义 API 与本地上传）和抖音/小红书素人昵称池，在任务启动前自动去 EXIF 哈希抖动、ADB 推机置顶相册首位并注入目标昵称。
+- [让 AI 一句话写入模板与配置](https://hey-yx.com/phoneagent/docs/guide/ai-config) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/ai-config.md)): 无需手动填写网页表单，在项目目录中直接用自然语言向 AI 编程助手描述业务需求，自动生成任务模板、采集限制、人物设定与评论话术库并写入本地 SQLite 数据库。
 - [多机同屏墙与应用分身控制](https://hey-yx.com/phoneagent/docs/guide/multi-device) ([Markdown](https://hey-yx.com/phoneagent/docs/guide/multi-device.md)): 使用 540p 低带宽多机同屏墙同时监控多台 Android 手机运行状态，一键批量下发任务至空闲设备，并通过 --user 用户空间精准启动微信、小红书或抖音多开分身。
 
 ## 架构对比与排障

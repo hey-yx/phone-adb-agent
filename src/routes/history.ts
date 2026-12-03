@@ -1,8 +1,11 @@
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import { Elysia, t } from "elysia";
 
 import { type CollectFieldSpec, normalizeCollectFieldSpecs } from "../agent";
 import type { AppDatabase } from "../db";
 import { normalizeProfileUpdateConfig, type ProfileUpdateConfig } from "../profile-assets";
+import { deleteRunRecordingFiles, getRunTracePath, getRunVideoPath, resolveRecordingsDir } from "../run-recorder";
 import { parsePositiveIntId } from "../utils";
 
 const profileUpdateSchema = t.Optional(
@@ -290,6 +293,14 @@ export function createHistoryRoutes(db: AppDatabase) {
       db.clearStreamTelemetry();
       return { status: "cleared" };
     })
+    .get("/api/stats/usage", ({ query }) => {
+      const days = Number(query.days) || 30;
+      return { ...db.getUsageStats(days), runs: db.getRunStats(days) };
+    })
+    .delete("/api/stats/usage", () => {
+      db.clearUsageStats();
+      return { status: "cleared" };
+    })
     .get("/api/history/runs", () => ({
       runs: db.listTaskRuns(),
     }))
@@ -332,11 +343,112 @@ export function createHistoryRoutes(db: AppDatabase) {
         set.status = 409;
         return { detail: "运行中的任务不可删除，请先停止任务" };
       }
+      deleteRunRecordingFiles(resolveRecordingsDir(db.dbPath), id);
       return { status: "deleted" };
     })
     .delete("/api/history/runs", () => {
       db.clearTaskRuns();
+      const recordingsDir = resolveRecordingsDir(db.dbPath);
+      if (recordingsDir && existsSync(recordingsDir)) {
+        const activeIds = new Set(db.listTaskRuns(1000).map((r) => r.id));
+        for (const name of readdirSync(recordingsDir)) {
+          const m = /^run_(\d+)\.(?:mp4|trace\.json)$/.exec(name);
+          if (m && !activeIds.has(Number(m[1]))) {
+            try {
+              unlinkSync(join(recordingsDir, name));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
       return { status: "cleared" };
+    })
+    .get("/api/history/runs/:id/trace", ({ params, set }) => {
+      const id = parsePositiveIntId(params.id);
+      if (id === null) {
+        set.status = 400;
+        return { detail: "无效的任务记录 ID" };
+      }
+      const run = db.getTaskRun(id);
+      if (!run) {
+        set.status = 404;
+        return { detail: "未找到该次任务记录" };
+      }
+      const recordingsDir = resolveRecordingsDir(db.dbPath);
+      if (!recordingsDir) {
+        return { available: false, trace: null };
+      }
+      const tracePath = getRunTracePath(recordingsDir, id);
+      if (!existsSync(tracePath)) {
+        return { available: false, trace: null };
+      }
+      try {
+        const trace = JSON.parse(readFileSync(tracePath, "utf-8"));
+        return { available: true, trace };
+      } catch {
+        return { available: false, trace: null };
+      }
+    })
+    .get("/api/history/runs/:id/video", ({ params, request, set }) => {
+      const id = parsePositiveIntId(params.id);
+      if (id === null) {
+        set.status = 400;
+        return { detail: "无效的任务记录 ID" };
+      }
+      const recordingsDir = resolveRecordingsDir(db.dbPath);
+      if (!recordingsDir) {
+        set.status = 404;
+        return { detail: "当前环境未启用录像存储" };
+      }
+      const videoPath = getRunVideoPath(recordingsDir, id);
+      if (!existsSync(videoPath)) {
+        set.status = 404;
+        return { detail: "未找到该次任务的屏幕录像" };
+      }
+      const fileSize = statSync(videoPath).size;
+      const file = Bun.file(videoPath);
+      const rangeHeader = request.headers.get("range");
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+        if (match && (match[1] || match[2])) {
+          let start: number;
+          let end: number;
+          if (!match[1] && match[2]) {
+            const suffixLen = Number(match[2]);
+            start = suffixLen > 0 ? Math.max(0, fileSize - suffixLen) : fileSize;
+            end = fileSize - 1;
+          } else {
+            start = Number(match[1]);
+            end = match[2] ? Math.min(fileSize - 1, Number(match[2])) : fileSize - 1;
+          }
+          if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && start < fileSize) {
+            return new Response(file.slice(start, end + 1), {
+              status: 206,
+              headers: {
+                "Content-Type": "video/mp4",
+                "Content-Length": String(end - start + 1),
+                "Content-Range": `bytes ${start}-${end}/${fileSize}`,
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-cache",
+              },
+            });
+          }
+        }
+        return new Response(null, {
+          status: 416,
+          headers: { "Content-Range": `bytes */${fileSize}` },
+        });
+      }
+      return new Response(file, {
+        status: 200,
+        headers: {
+          "Content-Type": "video/mp4",
+          "Content-Length": String(fileSize),
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "no-cache",
+        },
+      });
     })
     .get("/api/tasks/saved", () => ({
       tasks: db.listSavedTasks(),

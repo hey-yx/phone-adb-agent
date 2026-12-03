@@ -15,7 +15,7 @@ export interface SafetyConfig {
 
 export const DEFAULT_SAFETY_CONFIG: SafetyConfig = {
   maxSteps: 150,
-  maxDurationSec: 600,
+  maxDurationSec: 3600,
   maxSameScreen: 4,
   maxConsecutiveErrors: 3,
   maxRepeatActions: 4,
@@ -332,12 +332,21 @@ export class SafetyMonitor {
   recordAction(signature: string): string | null {
     const threshold = this.config.maxRepeatActions ?? 4;
     if (threshold <= 0) return null;
+    const windowSize = Math.max(threshold, 6);
     this.recentActions.push(signature);
-    if (this.recentActions.length > threshold) {
-      this.recentActions = this.recentActions.slice(-threshold);
+    if (this.recentActions.length > windowSize) {
+      this.recentActions = this.recentActions.slice(-windowSize);
     }
-    if (this.recentActions.length >= threshold && new Set(this.recentActions).size === 1) {
+    if (this.recentActions.length >= threshold && new Set(this.recentActions.slice(-threshold)).size === 1) {
       return `检测到连续 ${threshold} 次重复执行相同动作 (${signature})，已触发防死循环中断。`;
+    }
+    if (this.recentActions.length >= 6) {
+      const r = this.recentActions.slice(-6);
+      const is2Cycle = r[0] === r[2] && r[2] === r[4] && r[1] === r[3] && r[3] === r[5] && r[0] !== r[1];
+      const is3Cycle = r[0] === r[3] && r[1] === r[4] && r[2] === r[5] && new Set(r.slice(0, 3)).size > 1;
+      if (is2Cycle || is3Cycle) {
+        return `检测到连续往返死循环 (${r.slice(0, is2Cycle ? 2 : 3).join(" ↔ ")})，已触发防死循环中断。`;
+      }
     }
     return null;
   }

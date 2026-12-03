@@ -1,9 +1,9 @@
-export type TabId = "console" | "devices" | "settings" | "templates" | "personas" | "history";
+export type TabId = "console" | "devices" | "templates" | "history" | "settings";
 export type LoopMode = "once" | "count" | "infinite";
 export type CommentMode = "ai_only" | "library_only" | "hybrid";
 export type TraceFilter = "all" | "step" | "alert";
-export type HistorySubTab = "runs" | "devices" | "telemetry";
-export type TemplatesSubTab = "tasks" | "collect" | "collected" | "profile";
+export type HistorySubTab = "stats" | "collected" | "runs" | "devices" | "telemetry";
+export type TemplatesSubTab = "tasks" | "collect" | "personas" | "profile";
 export type HistoryRunFilter = "all" | "finished" | "interrupted";
 export type ReasoningEffortLevel = "" | "none" | "low" | "medium" | "high";
 
@@ -292,10 +292,56 @@ export interface TaskRunRecord {
   collect_template_id?: number | null;
   collect_template_name?: string;
   collect_fields?: CollectFieldSpec[];
+  recording_available?: boolean;
+  trace_available?: boolean;
   started_at: string;
   ended_at: string | null;
   round_delay_sec?: number;
   rotate_ip_every?: number;
+}
+
+export interface TouchTracePoint {
+  t_ms: number;
+  action: "down" | "move" | "up";
+  nx: number;
+  ny: number;
+}
+
+export interface GestureSegment {
+  id: number;
+  t_start_ms: number;
+  t_end_ms: number;
+  round: number;
+  step: number;
+  action: string;
+  source: "scrcpy" | "adb_fallback";
+  points: TouchTracePoint[];
+}
+
+export interface StepTimelineMarker {
+  t_ms: number;
+  round: number;
+  step: number;
+  type: string;
+  action: string;
+  vlm_ms?: number;
+  action_ms?: number;
+  message?: string;
+}
+
+export interface RunTraceFile {
+  version: number;
+  run_id: number;
+  serial: string;
+  started_at: string;
+  ended_at: string;
+  duration_ms: number;
+  video_available: boolean;
+  video_offset_ms: number;
+  width: number;
+  height: number;
+  gestures: GestureSegment[];
+  steps: StepTimelineMarker[];
 }
 
 export interface PersonaRecord {
@@ -476,4 +522,41 @@ export interface ToastItem {
   message: string;
   type: "info" | "success" | "error";
   closing?: boolean;
+}
+
+export interface UsageRow {
+  key: string;
+  ws_bytes: number;
+  stream_secs: number;
+  llm_calls: number;
+  llm_errors: number;
+  llm_req_bytes: number;
+  llm_resp_bytes: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+export interface UsageStats {
+  daily: UsageRow[];
+  by_device: UsageRow[];
+  total: UsageRow;
+  runs: RunStats;
+}
+
+export interface RunStatRow {
+  key: string;
+  runs: number;
+  finished: number;
+  interrupted: number;
+  running: number;
+  steps: number;
+  duration_sec: number;
+  timed_runs: number;
+}
+
+export interface RunStats {
+  daily: RunStatRow[];
+  by_device: RunStatRow[];
+  top_tasks: RunStatRow[];
+  total: RunStatRow;
 }

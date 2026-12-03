@@ -34,7 +34,7 @@ keywords: Phone ADB Agent 快速上手, Android AI 自动化教程, USB 调试, 
 3. 点击 **测试连接**，看到绿色提示 `视觉连通正常` 即表示配置成功。
 
 ::: tip 提示
-一定要选择支持 **看图（视觉 / VL / Vision）** 的模型（例如 `qwen-vl-max`、`qwen3-vl-plus`、`glm-4v-plus`）。纯文本模型看不懂手机截图。
+一定要选择支持 **看图（视觉 / VL / Vision）** 的模型（例如 `qwen3.8-flash`、`qwen3.7-flash`、`qwen3.7-plus`、`glm-4v-plus`）。纯文本模型看不懂手机截图。
 :::
 
 👉 详细配置说明请看：[配置 AI 视觉模型](/guide/model-setup)

@@ -531,6 +531,13 @@ export function createDeviceRoutes(
           } else if (now - subState.lastScreenStateAt >= probeInterval) {
             void pushScreenState(false);
           }
+          if (subState.wsWinBytes > 0) {
+            try {
+              db.addUsage(serial, { ws_bytes: subState.wsWinBytes, stream_secs: 1 });
+            } catch {
+              // ignore transient db write error
+            }
+          }
           const wsFps = subState.wsWinFrames;
           const wsKbps = Math.round(subState.wsWinBytes / 1024);
           const wsBufferedKb = Math.round(getBufferedAmount() / 1024);

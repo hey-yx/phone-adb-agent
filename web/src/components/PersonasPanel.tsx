@@ -12,6 +12,7 @@ import type {
 interface PersonasPanelProps {
   visible: boolean;
   enterDir?: "next" | "prev";
+  embedded?: boolean;
   personas: PersonaRecord[];
   libraries: CommentLibraryRecord[];
   activePersonaId: string;
@@ -68,6 +69,7 @@ const CLOSED_LIBRARY_FORM: LibraryFormState = {
 export function PersonasPanel({
   visible,
   enterDir,
+  embedded = false,
   personas,
   libraries,
   activePersonaId,
@@ -289,7 +291,13 @@ export function PersonasPanel({
       });
       setSelectedLibId(nextLibId);
       await onRefresh();
-      onNotify(nextLibId ? "已为该人设绑定默认评论内容库" : "已取消默认内容库绑定", "success");
+      const libName = nextLibId ? libraries.find((l) => l.id === nextLibId)?.name : "";
+      onNotify(
+        nextLibId
+          ? `已为「${persona.name}」绑定${libName ? `「${libName}」` : "该内容库"}`
+          : `已取消「${persona.name}」的内容库绑定`,
+        "success",
+      );
     } catch (err) {
       onNotify(`绑定内容库失败: ${(err as Error).message}`, "error");
     }
@@ -518,36 +526,49 @@ export function PersonasPanel({
     return `${it.content} ${it.scene_tag}`.toLowerCase().includes(q);
   });
 
-  return (
-    <section
-      className="tab-panel"
-      id="panelPersonas"
-      role="tabpanel"
-      aria-labelledby="tabPersonas"
-      hidden={!visible}
-      data-enter={visible ? enterDir : undefined}
-    >
-      <div className="view-header">
-        <div>
-          <h1 className="view-title">人物风格与评论内容库</h1>
-          <p className="view-desc">
-            每个人设可绑定专属评论内容库与默认评论策略；选中人设后，控制台会自动联动人设口吻、专属素材库与核心宣传目标。
-          </p>
+  const content = (
+    <>
+      {embedded ? (
+        <div className="table-toolbar">
+          <div className="toolbar-left">
+            <span className="field-hint">
+              每个人设可绑定专属评论内容库与默认评论策略；选中人设后，控制台会自动联动人设口吻、专属素材库与核心宣传目标。
+            </span>
+          </div>
+          <div className="toolbar-right">
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              disabled={seedingDefaults}
+              onClick={() => void handleSeedDefaults()}
+            >
+              {seedingDefaults ? "补充中…" : "补充预设人设"}
+            </button>
+          </div>
         </div>
-        <div className="btn-group">
-          <button
-            type="button"
-            className="btn btn-sm btn-secondary"
-            disabled={seedingDefaults}
-            onClick={() => void handleSeedDefaults()}
-          >
-            {seedingDefaults ? "补充中…" : "补充预设人设"}
-          </button>
-          <button type="button" className="btn btn-sm btn-primary" onClick={() => onSwitchTab("console")}>
-            返回控制台
-          </button>
+      ) : (
+        <div className="view-header">
+          <div>
+            <h1 className="view-title">人物风格与评论内容库</h1>
+            <p className="view-desc">
+              每个人设可绑定专属评论内容库与默认评论策略；选中人设后，控制台会自动联动人设口吻、专属素材库与核心宣传目标。
+            </p>
+          </div>
+          <div className="btn-group">
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              disabled={seedingDefaults}
+              onClick={() => void handleSeedDefaults()}
+            >
+              {seedingDefaults ? "补充中…" : "补充预设人设"}
+            </button>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => onSwitchTab("console")}>
+              返回控制台
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="persona-workspace">
         {/* Left Master Sidebar: Personas + Shared Libraries Entry */}
@@ -1334,6 +1355,32 @@ export function PersonasPanel({
           </div>
         </BaseModal>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div
+        className="sub-view"
+        id="tplViewPersonas"
+        hidden={!visible}
+        data-enter={visible ? enterDir : undefined}
+      >
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <section
+      className="tab-panel"
+      id="panelPersonas"
+      role="tabpanel"
+      aria-labelledby="tabPersonas"
+      hidden={!visible}
+      data-enter={visible ? enterDir : undefined}
+    >
+      {content}
     </section>
   );
 }

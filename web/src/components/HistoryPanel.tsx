@@ -2,6 +2,7 @@ import { useEffect, useState, type KeyboardEvent } from "react";
 import { fmtTime, IP_ACTION_LABELS, RUN_STATUS_LABELS } from "../api/client";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import type {
+  CollectedPostRecord,
   DeviceHistoryRecord,
   HistoryRunFilter,
   HistorySubTab,
@@ -11,6 +12,13 @@ import type {
   TabId,
   TaskRunRecord,
 } from "../types";
+import {
+  formatAppPackageName,
+  formatCollectedAsText,
+  formatCollectedFieldValue,
+  parseCollectedPost,
+} from "../utils/collected";
+import { StatsPanel } from "./StatsPanel";
 
 interface HistoryPanelProps {
   visible: boolean;
@@ -18,6 +26,8 @@ interface HistoryPanelProps {
   subTab: HistorySubTab;
   onChangeSubTab: (tab: HistorySubTab) => void;
   runs: TaskRunRecord[];
+  collectedPosts: CollectedPostRecord[];
+  fieldLabelMap?: Record<string, string>;
   deviceHistory: DeviceHistoryRecord[];
   ipLogs: IpLogRecord[];
   telemetrySummary: StreamTelemetrySummary | null;
@@ -27,10 +37,14 @@ interface HistoryPanelProps {
   telemetrySerialFilter: string;
   onChangeTelemetrySerialFilter: (serial: string) => void;
   onRefreshHistory: () => Promise<void>;
+  onRefreshCollected: () => Promise<void>;
   onSwitchTab: (tab: TabId) => void;
   onReuseRun: (run: TaskRunRecord) => void;
   onDeleteTaskRun: (id: number) => Promise<void>;
   onClearHistoryRuns: () => Promise<void>;
+  onOpenCollectedDetail: (post: CollectedPostRecord) => void;
+  onDeleteCollectedPost: (id: number) => Promise<void>;
+  onClearCollectedPosts: () => Promise<void>;
   onDeleteDeviceHistory: (id: number) => Promise<void>;
   onClearIpLogs: () => Promise<void>;
   onClearTelemetry: () => Promise<void>;
@@ -38,9 +52,10 @@ interface HistoryPanelProps {
   onOpenDeviceDetail: (d: DeviceHistoryRecord) => void;
   onOpenIpDetail: (l: IpLogRecord) => void;
   onFillWirelessFromDevice: (d: DeviceHistoryRecord) => void;
+  onNotify: (message: string, type?: "info" | "success" | "error") => void;
 }
 
-const SUB_TAB_ORDER: HistorySubTab[] = ["runs", "devices", "telemetry"];
+const SUB_TAB_ORDER: HistorySubTab[] = ["stats", "collected", "runs", "devices", "telemetry"];
 
 export function HistoryPanel({
   visible,
@@ -48,6 +63,8 @@ export function HistoryPanel({
   subTab,
   onChangeSubTab,
   runs,
+  collectedPosts,
+  fieldLabelMap,
   deviceHistory,
   ipLogs,
   telemetrySummary,
@@ -57,10 +74,14 @@ export function HistoryPanel({
   telemetrySerialFilter,
   onChangeTelemetrySerialFilter,
   onRefreshHistory,
+  onRefreshCollected,
   onSwitchTab,
   onReuseRun,
   onDeleteTaskRun,
   onClearHistoryRuns,
+  onOpenCollectedDetail,
+  onDeleteCollectedPost,
+  onClearCollectedPosts,
   onDeleteDeviceHistory,
   onClearIpLogs,
   onClearTelemetry,
@@ -68,10 +89,13 @@ export function HistoryPanel({
   onOpenDeviceDetail,
   onOpenIpDetail,
   onFillWirelessFromDevice,
+  onNotify,
 }: HistoryPanelProps) {
   const [subTabEnterDir, setSubTabEnterDir] = useState<"next" | "prev" | undefined>(undefined);
   const [runFilter, setRunFilter] = useState<HistoryRunFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [collectedQuery, setCollectedQuery] = useState("");
+  const [copiedPostId, setCopiedPostId] = useState<number | null>(null);
   const [knownTelemetrySerials, setKnownTelemetrySerials] = useState<string[]>([]);
 
   useEffect(() => {
@@ -85,6 +109,7 @@ export function HistoryPanel({
   }, [telemetrySamples, telemetrySerialFilter]);
   const { listRef, indicatorRef, itemRefs } = useSlidingIndicator<HistorySubTab>(subTab, visible, [
     runs.length,
+    collectedPosts.length,
     deviceHistory.length,
     ipLogs.length,
     telemetrySamples.length,
@@ -122,6 +147,13 @@ export function HistoryPanel({
     return true;
   });
 
+  const cq = collectedQuery.trim().toLowerCase();
+  const filteredCollected = collectedPosts.filter((p) => {
+    if (!cq) return true;
+    const hay = `${p.title} ${p.author} ${p.content} ${p.keyword} ${p.app_package} ${p.raw_json}`.toLowerCase();
+    return hay.includes(cq);
+  });
+
   return (
     <section
       className="tab-panel"
@@ -133,11 +165,11 @@ export function HistoryPanel({
     >
       <div className="view-header">
         <div>
-          <h1 className="view-title">历史记录</h1>
-          <p className="view-desc">查看历史任务执行轨迹、设备与 IP 记录及画面诊断。</p>
+          <h1 className="view-title">数据中心</h1>
+          <p className="view-desc">查看任务数据统计、结构化采集结果、历史执行轨迹、设备 IP 与画面诊断。</p>
         </div>
         <div className="btn-group">
-          <label className="check-light" title="停留在历史记录页面时每 4 秒自动刷新">
+          <label className="check-light" title="停留在数据中心页面时每 4 秒自动刷新">
             <input
               type="checkbox"
               id="historyAutoRefresh"
@@ -146,7 +178,11 @@ export function HistoryPanel({
             />
             <span>自动刷新 (4s)</span>
           </label>
-          <button type="button" className="btn btn-sm btn-secondary" onClick={() => void onRefreshHistory()}>
+          <button
+            type="button"
+            className="btn btn-sm btn-secondary"
+            onClick={() => void (subTab === "collected" ? onRefreshCollected() : onRefreshHistory())}
+          >
             刷新
           </button>
           <button type="button" className="btn btn-sm btn-primary" onClick={() => onSwitchTab("console")}>
@@ -159,10 +195,41 @@ export function HistoryPanel({
         ref={(el) => { listRef.current = el; }}
         className="sub-tabs"
         role="tablist"
-        aria-label="历史记录分类切换"
+        aria-label="数据中心分类切换"
         onKeyDown={handleSubTabsKeyDown}
       >
         <span ref={indicatorRef} className="sub-tab-indicator" aria-hidden="true" />
+        <button
+          ref={(el) => {
+            itemRefs.current.stats = el;
+          }}
+          type="button"
+          className="sub-tab"
+          role="tab"
+          id="histTabStats"
+          tabIndex={subTab === "stats" ? 0 : -1}
+          aria-selected={subTab === "stats"}
+          onClick={() => switchSubTab("stats")}
+        >
+          <span>数据统计</span>
+        </button>
+        <button
+          ref={(el) => {
+            itemRefs.current.collected = el;
+          }}
+          type="button"
+          className="sub-tab"
+          role="tab"
+          id="histTabCollected"
+          tabIndex={subTab === "collected" ? 0 : -1}
+          aria-selected={subTab === "collected"}
+          onClick={() => switchSubTab("collected")}
+        >
+          <span>采集数据</span>
+          <span className="sub-tab-count tabular" id="histCountCollected">
+            {collectedPosts.length}
+          </span>
+        </button>
         <button
           ref={(el) => {
             itemRefs.current.runs = el;
@@ -216,7 +283,157 @@ export function HistoryPanel({
         </button>
       </div>
 
-      {/* Sub-view 1: Task Runs */}
+      {/* Sub-view 1: Stats Dashboard */}
+      <StatsPanel
+        embedded
+        visible={visible && subTab === "stats"}
+        enterDir={subTab === "stats" ? subTabEnterDir : undefined}
+        onNotify={onNotify}
+      />
+
+      {/* Sub-view 2: Collected Data */}
+      <div
+        className="sub-view"
+        id="histViewCollected"
+        hidden={subTab !== "collected"}
+        data-enter={subTab === "collected" ? subTabEnterDir : undefined}
+      >
+        <div className="table-toolbar">
+          <div className="toolbar-left">
+            <span className="field-control field-control-search">
+              <input
+                id="collectedSearchInput"
+                className="search-input"
+                type="search"
+                placeholder="搜索标题、正文、字段名、内容或应用…"
+                value={collectedQuery}
+                onChange={(e) => setCollectedQuery(e.target.value)}
+              />
+            </span>
+          </div>
+          <div className="toolbar-right">
+            <a
+              className="btn btn-sm btn-secondary"
+              href="/api/collected/export?format=csv"
+              download="collected-data.csv"
+            >
+              导出 CSV
+            </a>
+            <a
+              className="btn btn-sm btn-ghost"
+              href="/api/collected/export?format=json"
+              download="collected-data.json"
+            >
+              导出 JSON
+            </a>
+            <button type="button" className="btn btn-sm btn-ghost-muted" onClick={() => void onClearCollectedPosts()}>
+              清空数据
+            </button>
+          </div>
+        </div>
+
+        <div className="table-scroll">
+          <table className="bx-table bx-table-compact" aria-label="已采集的数据列表">
+            <thead>
+              <tr>
+                <th scope="col">ID</th>
+                <th scope="col">来源 / 分类</th>
+                <th scope="col">核心内容摘要</th>
+                <th scope="col">补充字段</th>
+                <th scope="col">采集时间</th>
+                <th scope="col" className="col-actions">
+                  操作
+                </th>
+              </tr>
+            </thead>
+            <tbody id="collectedPostsBody">
+              {!filteredCollected.length ? (
+                <tr className="row-empty">
+                  <td colSpan={6} className="table-empty-cell">
+                    {collectedPosts.length
+                      ? "当前筛选条件下无匹配数据"
+                      : "暂无采集数据（在任意任务中要求采集内容，结果会自动写入此处）"}
+                  </td>
+                </tr>
+              ) : (
+                filteredCollected.map((p) => {
+                  const parsed = parseCollectedPost(p, fieldLabelMap);
+                  const appLabel = formatAppPackageName(parsed.appPackage);
+                  const sourceText =
+                    [parsed.keyword, parsed.noteType, appLabel].filter(Boolean).join(" · ") || p.serial || "—";
+                  return (
+                    <tr
+                      key={p.id}
+                      className="is-clickable-row"
+                      onClick={() => {
+                        if (window.getSelection()?.toString()) return;
+                        onOpenCollectedDetail(p);
+                      }}
+                    >
+                      <td className="mono tabular" style={{ whiteSpace: "nowrap" }}>
+                        {`#${p.id}${p.run_id ? ` · R${p.run_id}` : ""}`}
+                      </td>
+                      <td>
+                        <div className="cell-ellipsis" title={sourceText}>
+                          {sourceText}
+                        </div>
+                      </td>
+                      <td>
+                        <div
+                          className="cell-ellipsis cell-ellipsis-task"
+                          title={formatCollectedFieldValue(parsed.mainSummary)}
+                        >
+                          {parsed.mainSummary}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="cell-ellipsis" title={parsed.extraSummary || ""}>
+                          {parsed.extraSummary || "—"}
+                        </div>
+                      </td>
+                      <td className="mono tabular" style={{ whiteSpace: "nowrap" }}>
+                        {fmtTime(p.created_at)}
+                      </td>
+                      <td className="col-actions" onClick={(e) => e.stopPropagation()}>
+                        <div className="btn-group-nowrap">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => onOpenCollectedDetail(p)}
+                          >
+                            详情
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => {
+                              const text = formatCollectedAsText(p, fieldLabelMap);
+                              void navigator.clipboard?.writeText(text).catch(() => {});
+                              setCopiedPostId(p.id);
+                              setTimeout(() => setCopiedPostId((cur) => (cur === p.id ? null : cur)), 1400);
+                            }}
+                          >
+                            {copiedPostId === p.id ? "已复制" : "复制"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost-muted"
+                            onClick={() => void onDeleteCollectedPost(p.id)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Sub-view 3: Task Runs */}
       <div
         className="sub-view"
         id="histViewRuns"
@@ -338,6 +555,15 @@ export function HistoryPanel({
                       </td>
                       <td className="tabular" style={{ whiteSpace: "nowrap" }}>
                         {`${roundText} / ${r.total_steps} 步`}
+                        {(r.recording_available || r.trace_available) && (
+                          <span
+                            className="badge"
+                            style={{ marginLeft: 6, fontSize: 10, padding: "1px 5px" }}
+                            title={r.recording_available ? "含屏幕录像与触控轨迹" : "含触控轨迹记录"}
+                          >
+                            {r.recording_available ? "录屏" : "轨迹"}
+                          </span>
+                        )}
                       </td>
                       <td className="mono tabular" style={{ whiteSpace: "nowrap" }}>
                         {fmtTime(r.started_at)}

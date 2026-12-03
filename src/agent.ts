@@ -16,10 +16,21 @@ import {
 import { buildUiTreeDigest, formatUiTreeForPrompt, parseUiHierarchyXml, type UiNode } from "./ui-tree";
 import { extractOpenAiMessageText } from "./utils";
 
-const SHARED_ACTION_RULES = `你只能返回一个合法的 JSON 对象（不要包含多余解释），格式如下：
+function buildSharedActionRules(isLoop: boolean): string {
+  const actionList = isLoop
+    ? "tap | long_press | swipe | type | launch_app | collect | back | home | wait | finish | abort_loop | take_over"
+    : "tap | long_press | swipe | type | launch_app | collect | back | home | wait | finish | take_over";
+  const reasonDesc = isLoop
+    ? "当 action 为 finish、abort_loop 或 take_over 时说明结果或需要人工介入的原因"
+    : "当 action 为 finish 或 take_over 时说明结果或需要人工介入的原因";
+  const finishRule = isLoop
+    ? "- finish: 当前这一轮已完成，系统会自动进入下一轮\n- abort_loop: 仅在发现整体循环任务已彻底无法继续（例如列表已完全刷完/账号异常）时终止全部后续轮次"
+    : "- finish: 单次任务已完成";
+
+  return `你只能返回一个合法的 JSON 对象（不要包含多余解释），格式如下：
 {
   "thought": "简短说明当前界面状态与下一步意图",
-  "action": "tap | long_press | swipe | type | launch_app | collect | back | home | wait | finish | abort_loop | take_over",
+  "action": "${actionList}",
   "element_id": 3,
   "x": 500,
   "y": 500,
@@ -32,28 +43,40 @@ const SHARED_ACTION_RULES = `你只能返回一个合法的 JSON 对象（不要
     "说明": "仅 action=collect 时使用；字段名按任务目标自由定义（或传对象数组），同一次任务内请保持字段名一致"
   },
   "duration_ms": 400,
+  "memory": "可选，简短维护当前跨步任务进度（如：已完成关键词A，当前正在搜关键词B，已采2/5条）",
   "sensitive": false,
   "sensitive_reason": "仅当本步确实触发真实资金交易、不可逆删除数据/账号或密码安全操作时设为 sensitive=true 并填写原因",
-  "reason": "当 action 为 finish、abort_loop 或 take_over 时说明结果或需要人工介入的原因"
+  "reason": "${reasonDesc}"
 }
 
 动作说明：
 - sensitive / sensitive_reason: 语义安全判定。仅当本步将真实执行【支付/付款/转账/下单购买/删除笔记或文件/注销账号/卸载应用/输入密码或验证码/授予高危权限】时设 "sensitive": true 并说明原因；若是搜索关键词、点击搜索框清空按钮(Delete all/清空)、浏览/点赞/收藏标题含敏感词的帖子、滑动或返回，必须保持 "sensitive": false。
 - tap: 点击目标（填 element_id 或 x, y；选择控件时请核对 center 与 box 位置及 inner 内部文本，避免误点顶部导航标签栏）
 - long_press: 长按目标（填 element_id 或 x, y），duration_ms 默认 800
-- swipe: 从 (x, y) 滑动到 (x2, y2)，常用于上滑翻页或返回顶部（刷信息流/短视频上滑时，优先在屏幕偏左下或偏右下安全空白区滑动，如 (200,820)->(220,380) 或 (760,820)->(740,380)，若当前为广告或页面有底部按钮/商品卡，起滑点务必避开所有广告跳转按钮、商品卡、右侧互动图标栏与底部导航栏，防止误触；通用场景可用 (500,800)->(500,250)。起止坐标请避开屏幕边缘手势区，y 尽量在 80~900、x 在 60~940 之间，且滑动距离应达到屏幕高度 25% 以上，避免极短无效滑动）
-- type: 在当前已聚焦的输入框输入 text（若屏幕底部已弹出输入法/ADB Keyboard，说明输入框已聚焦，请直接执行 type，不要反复 tap 输入框；若还未弹出输入法，请先 tap 输入框；若输入框已有旧内容需要替换/清空重写，可直接传 "clear": true 一步清空并输入，无需长按全选）
+- swipe: 从 (x, y) 滑动到 (x2, y2)，常用于上滑翻页或返回顶部（刷信息流/短视频上滑时，优先在屏幕偏左下或偏右下安全空白区滑动，如 (200,820)->(220,380) 或 (760,820)->(740,380)；列表逐屏采集翻页时，建议滑动跨度控制在屏高 45%~55%，如 (500,780)->(500,280)，保留少量重叠避免边缘条目漏采，且不要传过小的 duration_ms，留空即可由系统按划屏距离自动放慢并停顿以抑制惯性飞页。起止坐标请避开屏幕边缘手势区，y 尽量在 80~900、x 在 60~940 之间，且滑动距离应达到屏幕高度 25% 以上）
+- type: 在当前已聚焦的输入框输入 text（若屏幕底部已弹出输入法/ADB Keyboard，说明输入框已聚焦，请直接执行 type，不要反复 tap 输入框；若还未聚焦，也可直接在 type 中附带 element_id 或 x, y 一步点击聚焦并输入；若输入框已有旧内容需要替换/清空重写，可直接传 "clear": true 一步清空并输入；若输入搜索词后需立即回车提交搜索，可传 "submit": true 一步完成）
 - launch_app: 直接按应用名称或包名拉起 App（如 "微信"、"抖音"、"小红书"、"com.android.settings"），比回桌面翻页找图标更快；若任务需要打开「多开/分身/第二个」应用，可传 app="小红书(多开)" 或 "小红书#999" 或配合 "user_id": 999；若提示未找到或未打开预期分身，再改用回桌面点击带分身角标的图标
-- collect: 通用数据采集动作（不限 App、不写死字段）。按当前任务要求提取屏幕上任意信息放入 collected 对象（支持任意自定义字段名，如 price、shop、rating、ip、device_model、phone 等；批量采集列表可传对象数组 [{...}, {...}]）。要求：①同一次任务内保持字段名一致，勿随意改名；②数组字段（如 tags、comments）传 JSON 数组，计数与文本列表分开（勿把评论数放进 comments）；③各字段保持独立，勿把标签/关键词/赞藏评统计拼进正文；④长内容被截断时先上滑看全再 collect，同一内容勿重复采集；⑤严格按原文排版保留换行：采集正文、评论、商品详情等文本时，必须忠实还原手机屏幕上原本的排版——原文哪里换行就在 JSON 字符串里写 \n，原文有空行段落就写 \n\n，分点/清单/逐行内容原样逐行保留（例："第一行\n第二行\n\n第二段"）；禁止把多行压成一整行，也不要擅自合并或改写原文排版
+- collect: 通用数据采集动作（不限 App、不写死字段）。【控件树直采优先】只要当前已开启控件树且目标文本完整出现在控件树节点中，即使任务描述里提到"用对象数组采集"，也必须优先传 "element_ids": [编号1, 编号2, ...]（禁止手写大段 collected 正文 JSON），系统将直接从控件树原文无损提取文本、换行与 #标签，速度更快且零漏字；仅在未开启控件树（纯图模式）或控件树缺少目标文本时，才手写 collected 对象或对象数组 [{...}, {...}]。要求：①同一次任务内保持字段名一致，勿随意改名；②数组字段（如 tags、comments）传 JSON 数组，计数与文本列表分开（勿把评论数放进 comments）；③各字段保持独立，勿把标签/关键词/赞藏评统计拼进正文；④同一条记录跨多屏时支持分屏多次 collect，系统会自动合并去重、不重复计条；不同记录或已完成的条目勿重复采集；⑤严格按原文排版保留换行：原文哪里换行就在 JSON 字符串里写 \\n，原文有空行段落就写 \\n\\n
 - back: 按系统返回键
 - home: 回到手机桌面
 - wait: 等待页面加载或停留观看当前内容（默认 2000ms，可通过 duration_ms 指定 300~60000ms）
-- finish: 单次任务已完成；若处于【循环模式】，表示**当前这一轮**已完成，系统会自动进入下一轮
-- abort_loop: 仅在【循环模式】下发现整体任务已彻底无法继续（例如列表已完全刷完/账号异常）时终止全部后续轮次
+${finishRule}
 - take_over: 遇到验证码、人脸识别、登录密码、支付确认等需要人工接管的情况
-`;
 
-const SYSTEM_PROMPT = `你是一个专业的 Android 手机自动化助手。你会同时收到：
+通用自检与纠错原则（适用于任何 App 与任务）：
+1. 动手前先确认「我在哪」：每步先根据截图/控件树判断当前所处的页面与范围（如首页、个人主页、设置页、弹窗、抽屉、某个详情页），再判断它是否符合任务目标所需的页面。同名控件在不同页面作用域可能完全不同（例如「个人主页」里的搜索框通常只搜自己的内容，其占位符常含「我的/my」字样；全局搜索应从首页/发现页进入），不要看到同类控件就直接使用。
+2. 动作没有产生预期变化就要怀疑前提：若同一目标连续 2 次尝试（即使换了输入或点击方式）仍无进展（页面无变化、结果区空白、无响应），不要继续在同一页面换花样重试，应立即停下来反思：是不是页面/入口选错了、被弹窗或浮层遮挡、焦点不对、控件范围不对？然后退回上一级或回到应用主入口（back、点底部导航「首页」等）重新选择正确入口再做。
+3. 误入非目标页面（侧边抽屉、个人页、设置页、广告页等）时，先回到目标起点页，再继续任务；不要在错误页面上硬做。
+4. 严禁无限重复：同一类失败动作累计 3 次后必须换一种本质不同的路径（不同入口、不同控件、不同流程）；换路径仍失败且无法自行判断，再用 take_over 并在 reason 中说明已尝试的路径与卡点。
+5. 外部干扰（来电、通知浮窗、系统弹窗）：先判断能否在不涉及用户隐私决策的前提下安全处理（如收起通知）；来电接听/挂断等个人决策不要代操作，使用 take_over。
+`;
+}
+
+/** Builds the system prompt tailored to UI-tree mode and loop mode. */
+export function buildSystemPrompt(useUiTree: boolean, isLoop: boolean): string {
+  const rules = buildSharedActionRules(isLoop);
+  if (useUiTree) {
+    return `你是一个专业的 Android 手机自动化助手。你会同时收到：
 1. 手机当前屏幕画面；
 2. 当前界面的 Android 控件树列表（由 UIAutomator 提取，带编号 [1]、[2]... 与归一化中心坐标）。
 
@@ -61,14 +84,51 @@ const SYSTEM_PROMPT = `你是一个专业的 Android 手机自动化助手。你
 - 优先查看「控件树」中是否存在目标按钮/输入框：如果存在，可在 tap / long_press 中直接返回 "element_id": 编号（会精确点击控件中心像素，最稳定）；
 - 如果界面是游戏、自绘 Canvas、部分 WebView 或控件树为空（0 节点）/未列出目标元素，请结合截图使用 **0 到 1000 的归一化整数坐标** (x, y)，其中 (0, 0) 为左上角，(1000, 1000) 为右下角，并避开屏幕最边缘无效区域。
 
-${SHARED_ACTION_RULES}`;
-
-const PURE_VISION_SYSTEM_PROMPT = `你是一个专业的 Android 手机自动化助手。你会收到手机当前屏幕画面。
+${rules}`;
+  }
+  return `你是一个专业的 Android 手机自动化助手。你会收到手机当前屏幕画面。
 
 坐标与定位规范：
 - 当前为纯视觉极速模式（未提取控件树），请直接根据截图使用 **0 到 1000 的归一化整数坐标** (x, y) 精准定位按钮、输入框与卡片，其中 (0, 0) 为左上角，(1000, 1000) 为右下角，并避开屏幕最边缘无效区域；不要填写 element_id。
 
-${SHARED_ACTION_RULES}`;
+${rules}`;
+}
+
+/** Detects whether a base URL targets Alibaba Cloud DashScope's OpenAI-compatible endpoint. */
+export function isDashScopeEndpoint(baseUrl: string): boolean {
+  const raw = baseUrl.trim();
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === "dashscope.aliyuncs.com" || host === "dashscope-intl.aliyuncs.com" || host.endsWith(".dashscope.aliyuncs.com");
+  } catch {
+    return /dashscope(?:-intl)?\.aliyuncs\.com/i.test(raw);
+  }
+}
+
+const DASHSCOPE_THINKING_BUDGETS: Record<Exclude<ReasoningEffortLevel, "" | "none">, number> = {
+  low: 512,
+  medium: 2048,
+  high: 4096,
+};
+
+/** Maps unified reasoningEffort to provider-specific request parameters (e.g. DashScope enable_thinking). */
+export function buildReasoningRequestParams(
+  baseUrl: string,
+  reasoningEffort?: ReasoningEffortLevel,
+): Record<string, unknown> {
+  if (!reasoningEffort) return {};
+  if (isDashScopeEndpoint(baseUrl)) {
+    if (reasoningEffort === "none") {
+      return { enable_thinking: false };
+    }
+    return {
+      enable_thinking: true,
+      thinking_budget: DASHSCOPE_THINKING_BUDGETS[reasoningEffort],
+    };
+  }
+  return { reasoning_effort: reasoningEffort };
+}
 
 export interface CollectedPostPayload {
   title?: string;
@@ -90,13 +150,19 @@ export interface ActionPayload {
   thought?: string;
   action: string;
   element_id?: number;
+  element_ids?: number[];
   x?: number;
   y?: number;
   x2?: number;
   y2?: number;
   text?: string;
   clear?: boolean;
+  submit?: boolean;
+  memory?: string;
   app?: string;
+  app_name?: string;
+  package?: string;
+  package_name?: string;
   user_id?: number;
   collected?: CollectedPostPayload;
   comment_used?: boolean;
@@ -140,6 +206,13 @@ export interface AgentRunnerExtras {
     meta: { round: number; step: number; previousPayload?: CollectedPostPayload },
   ) => void;
   scheduleVlmCall?: <T>(fn: () => Promise<T>, signal: AbortSignal) => Promise<T>;
+  onLlmUsage?: (u: {
+    ok: boolean;
+    req_bytes: number;
+    resp_bytes: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+  }) => void;
 }
 
 export interface LoopConfig {
@@ -210,9 +283,29 @@ function cleanNonPlaceholderText(val: unknown): string {
   return isPlaceholderFieldText(text) ? "" : text;
 }
 
+function formatStructuredArrayItem(item: unknown): string {
+  if (item && typeof item === "object" && !Array.isArray(item)) {
+    const obj = item as Record<string, unknown>;
+    const author = cleanFieldText(obj.author ?? obj.user ?? obj.nickname ?? obj["作者"] ?? obj["用户"]);
+    const body = cleanFieldText(obj.content ?? obj.text ?? obj.comment ?? obj.message ?? obj["内容"] ?? obj["评论"]);
+    const likes = cleanFieldText(obj.likes ?? obj["赞"] ?? obj["点赞"]);
+    if (body || author) {
+      const prefix = author ? `${author}：` : "";
+      const suffix = likes && likes !== "0" ? `（赞${likes}）` : "";
+      return `${prefix}${body}${suffix}`.trim();
+    }
+    try {
+      return JSON.stringify(obj);
+    } catch {
+      return "";
+    }
+  }
+  return cleanFieldText(item);
+}
+
 function cleanStringArray(val: unknown): string[] {
   if (Array.isArray(val)) {
-    return val.map((item) => cleanFieldText(item)).filter(Boolean);
+    return val.map((item) => formatStructuredArrayItem(item)).filter(Boolean);
   }
   if (typeof val === "string") {
     return val
@@ -568,6 +661,18 @@ export function normalizeCollectedPayload(
   return hasBusinessValue ? restricted : null;
 }
 
+const DEDUP_META_KEYS = new Set([
+  "app_package",
+  "keyword",
+  "note_type",
+  "publish_info",
+  "likes",
+  "collects",
+  "comments_count",
+]);
+const CUSTOM_ANCHOR_KEY_RE =
+  /(?:^|_)(title|name|subject|heading|headline|question|topic|summary|body|desc|description|text|sku|id|code)$/i;
+
 /** Computes a stable per-run deduplication key for a normalized collected record. */
 export function getCollectedDedupKey(item: CollectedPostPayload): string {
   const norm = (v: unknown) => String(v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -578,6 +683,32 @@ export function getCollectedDedupKey(item: CollectedPostPayload): string {
   if (title && author) return `ta:${app}|${title}|${author}`;
   if (title && content) return `tc:${app}|${title}|${content.slice(0, 60)}`;
   if (content) return `c:${app}|${content.slice(0, 80)}`;
+  const entity = norm(item.shop ?? item.name ?? item.device_model ?? item.item_name ?? item.song_name);
+  if (entity) return `ent:${app}|${entity}`;
+
+  // Custom-schema fallback: anchor on semantic identifier/title/body keys or descriptive text (>= 12 chars)
+  // so enriching extra fields on a later swipe merges in place instead of creating duplicate rows.
+  let bestAnchor: { key: string; val: string; priority: number } | null = null;
+  for (const [k, rawVal] of Object.entries(item)) {
+    if (DEDUP_META_KEYS.has(k) || typeof rawVal !== "string") continue;
+    const val = norm(rawVal);
+    if (!val) continue;
+    const isSemanticKey = CUSTOM_ANCHOR_KEY_RE.test(k);
+    if (!isSemanticKey && val.length < 12) continue;
+    const priority = isSemanticKey ? 2 : 1;
+    if (
+      !bestAnchor ||
+      priority > bestAnchor.priority ||
+      (priority === bestAnchor.priority &&
+        (val.length > bestAnchor.val.length || (val.length === bestAnchor.val.length && k < bestAnchor.key)))
+    ) {
+      bestAnchor = { key: k, val, priority };
+    }
+  }
+  if (bestAnchor) {
+    return `custom:${app}|${bestAnchor.key}=${bestAnchor.val.slice(0, 80)}`;
+  }
+
   const sortedEntries = Object.entries(item)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, v]) => [k, Array.isArray(v) ? v : norm(v)]);
@@ -656,7 +787,7 @@ export function mergeCollectedPayloads(
     const newText = cleanFieldText(v);
     if (!newText) continue;
     const oldText = cleanFieldText(oldV);
-    if (!oldText) {
+    if (!oldText || (newText !== oldText && newText.length > oldText.length)) {
       merged[k] = newText;
       changed = true;
     }
@@ -809,6 +940,81 @@ export function summarizeCollectedPayload(item: CollectedPostPayload): string {
     .slice(0, 2)
     .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(",") : String(v).slice(0, 24)}`);
   return kv.join(" · ") || "已记录";
+}
+
+function parsePositiveCount(raw?: string): number {
+  const text = String(raw ?? "").trim().replace(/[,，\s+]/g, "");
+  if (!text) return 0;
+  const match = text.match(/^(\d+(?:\.\d+)?)(万|w|k|千)?$/i);
+  if (!match) return 0;
+  const num = Number(match[1]);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const unit = (match[2] ?? "").toLowerCase();
+  if (unit === "万" || unit === "w") return Math.round(num * 10000);
+  if (unit === "k" || unit === "千") return Math.round(num * 1000);
+  return Math.round(num);
+}
+
+function shouldAttachToActiveCollected(
+  active: CollectedPostPayload,
+  incoming: CollectedPostPayload,
+): boolean {
+  const norm = (v: unknown) => String(v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  const activeTitle = norm(active.title);
+  const incomingTitle = norm(incoming.title);
+  const activeAuthor = norm(active.author);
+  const incomingAuthor = norm(incoming.author);
+
+  if (activeTitle && incomingTitle && activeTitle !== incomingTitle) {
+    const minLen = Math.min(activeTitle.length, incomingTitle.length);
+    const overlaps = minLen >= 4 && (activeTitle.includes(incomingTitle) || incomingTitle.includes(activeTitle));
+    if (!overlaps) return false;
+  }
+  if (activeAuthor && incomingAuthor && activeAuthor !== incomingAuthor) {
+    return false;
+  }
+
+  if (incomingTitle && activeTitle) {
+    const minLen = Math.min(activeTitle.length, incomingTitle.length);
+    if (
+      activeTitle === incomingTitle ||
+      (minLen >= 4 && (activeTitle.includes(incomingTitle) || incomingTitle.includes(activeTitle)))
+    ) {
+      return true;
+    }
+  }
+  if (incomingAuthor && activeAuthor && incomingAuthor === activeAuthor && !incomingTitle) {
+    return true;
+  }
+  for (const entKey of ["shop", "name", "device_model", "item_name", "song_name"] as const) {
+    const aEnt = norm(active[entKey]);
+    const iEnt = norm(incoming[entKey]);
+    if (aEnt && iEnt && aEnt === iEnt) {
+      return true;
+    }
+  }
+
+  const hasIncomingComments = Array.isArray(incoming.comments) && incoming.comments.length > 0;
+  const fillsMissingField = Object.entries(incoming).some(([k, v]) => {
+    if (k === "app_package" || k === "keyword" || v === undefined || v === null) return false;
+    if (Array.isArray(v)) return v.length > 0 && (!Array.isArray(active[k]) || (active[k] as unknown[]).length === 0);
+    return Boolean(cleanFieldText(v)) && !cleanFieldText(active[k]);
+  });
+  if ((hasIncomingComments || fillsMissingField) && (!incomingTitle || !incomingAuthor)) {
+    return true;
+  }
+
+  // Also attach if incoming is a strict subset of already-collected scalar fields on the active record
+  const scalarEntries = Object.entries(incoming).filter(
+    ([k, v]) => k !== "app_package" && !Array.isArray(v) && Boolean(cleanFieldText(v)),
+  );
+  if (
+    scalarEntries.length > 0 &&
+    scalarEntries.every(([k, v]) => norm(active[k]) !== "" && norm(active[k]) === norm(v))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -997,8 +1203,8 @@ export function normSwipeToPixels(
 
   const dx = sx2 - sx1;
   const dy = sy2 - sy1;
-  if (Math.hypot(dx, dy) < 180) {
-    const minSpan = 260;
+  if (Math.hypot(dx, dy) < 260) {
+    const minSpan = 380;
     if (Math.abs(dy) >= Math.abs(dx)) {
       const dir = dy <= 0 ? -1 : 1;
       const midY = Math.round((sy1 + sy2) / 2);
@@ -1147,6 +1353,85 @@ function clampDuration(val: unknown, fallback: number, min: number, max: number)
   return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
 }
 
+/** Scales default swipe duration by normalized travel distance to suppress RecyclerView fling skips. */
+export function computeSwipeDurationMs(
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  width: number,
+  height: number,
+  explicitDurationMs?: unknown,
+): number {
+  const explicitNum = Number(explicitDurationMs);
+  if (explicitDurationMs !== undefined && explicitDurationMs !== null && String(explicitDurationMs).trim() !== "" && Number.isFinite(explicitNum) && explicitNum > 0) {
+    return clampDuration(explicitNum, 550, 50, 5000);
+  }
+  const distRatio = Math.hypot(
+    (p2.x - p1.x) / Math.max(1, width),
+    (p2.y - p1.y) / Math.max(1, height),
+  );
+  return Math.min(900, Math.max(520, Math.round(380 + distRatio * 520)));
+}
+
+/** Extracts lossless CollectedPostPayload items directly from UI tree nodes referenced by element_ids. */
+export function extractCollectedFromUiNodes(
+  elementIds: unknown,
+  uiNodes: UiNode[],
+  baseMeta?: Record<string, unknown>,
+): Record<string, unknown>[] {
+  if (!Array.isArray(elementIds) || !uiNodes.length) return [];
+  const seen = new Set<number>();
+  const items: Record<string, unknown>[] = [];
+  const dateLineRe = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/;
+  let pendingPublishInfo = "";
+
+  for (const rawId of elementIds) {
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    const node = uiNodes.find((n) => n.id === id);
+    if (!node) continue;
+
+    const rawText = [
+      node.text.trim(),
+      node.contentDesc.trim() && node.contentDesc.trim() !== node.text.trim() ? node.contentDesc.trim() : "",
+      !node.text.trim() && !node.contentDesc.trim() ? (node.descendantText ?? "").trim() : "",
+    ]
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+    if (!rawText) continue;
+
+    // Pair standalone timestamp nodes (e.g. flomo card header dates) with the next content node
+    if (dateLineRe.test(rawText)) {
+      pendingPublishInfo = rawText;
+      continue;
+    }
+
+    const lines = rawText.split(/\r?\n/).map((l) => l.trimEnd());
+    let publishInfo = pendingPublishInfo;
+    pendingPublishInfo = "";
+    if (!publishInfo && lines.length > 1 && dateLineRe.test(lines[0]!.trim())) {
+      publishInfo = lines.shift()!.trim();
+    } else if (!publishInfo && lines.length > 1 && dateLineRe.test(lines[lines.length - 1]!.trim())) {
+      publishInfo = lines.pop()!.trim();
+    }
+    const content = lines.join("\n").trim() || rawText;
+    const tags = extractInlineHashtags(content);
+    const firstContentLine = lines.find((l) => l.trim().length > 0)?.trim() ?? "";
+    const title = firstContentLine ? firstContentLine.slice(0, 48) : publishInfo;
+
+    const entry: Record<string, unknown> = {
+      ...(baseMeta ?? {}),
+      ...(title ? { title } : {}),
+      content,
+      ...(tags.length ? { tags } : {}),
+      ...(publishInfo ? { publish_info: publishInfo } : {}),
+    };
+    items.push(entry);
+  }
+  return items;
+}
+
 function isRateLimitError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const status = (err as { status?: unknown }).status;
@@ -1182,6 +1467,36 @@ const ACTION_MIN_SETTLE_MS: Record<string, number> = {
   type: 350,
 };
 
+const ACTION_ALIASES: Record<string, string> = {
+  click: "tap",
+  press: "tap",
+  open_app: "launch_app",
+  open: "launch_app",
+  launch: "launch_app",
+  start_app: "launch_app",
+  scroll: "swipe",
+  input: "type",
+  input_text: "type",
+  navigate_back: "back",
+  navigate_home: "home",
+  sleep: "wait",
+  done: "finish",
+  complete: "finish",
+};
+
+/** Maps common VLM action name variants to canonical runner action names. */
+export function normalizeActionName(rawAction: string): string {
+  const key = rawAction.toLowerCase().trim();
+  return ACTION_ALIASES[key] ?? key;
+}
+
+/** Resolves target app name/package across common VLM parameter aliases. */
+function resolveAppTarget(actionObj: ActionPayload): string {
+  return String(
+    actionObj.app ?? actionObj.app_name ?? actionObj.package ?? actionObj.package_name ?? actionObj.text ?? "",
+  );
+}
+
 /** Builds a repeat-detection signature, quantizing blind tap coordinates into 60-unit buckets. */
 export function buildActionRepeatSignature(action: string, actionObj: ActionPayload): string {
   const collectKey =
@@ -1210,7 +1525,8 @@ export function buildActionRepeatSignature(action: string, actionObj: ActionPayl
       sigY = `g${Math.round(clampedY / 60) * 60}`;
     }
   }
-  return `${action}:${actionObj.element_id ?? ""}:${sigX}:${sigY}:${actionObj.app ?? actionObj.text ?? ""}:${action === "wait" ? (actionObj.duration_ms ?? "") : ""}:${collectKey}`;
+  const appTarget = resolveAppTarget(actionObj);
+  return `${action}:${actionObj.element_id ?? ""}:${sigX}:${sigY}:${appTarget}:${action === "wait" ? (actionObj.duration_ms ?? "") : ""}:${collectKey}`;
 }
 
 export class PhoneAgentRunner {
@@ -1219,6 +1535,11 @@ export class PhoneAgentRunner {
   private readonly loop: LoopConfig;
   private readonly history: string[] = [];
   private readonly collectedEntries: Array<{ key: string; payload: CollectedPostPayload }> = [];
+  private activeCollectedIndex: number | null = null;
+  private lastActionSummary = "";
+  private workingMemory = "";
+  private lastObservedApp = "";
+  private pendingHistoryOutcomeIdx: number | null = null;
   private readonly usedLibraryItemIds = new Set<number>();
   private readonly postedComments: string[] = [];
   private stopRequested = false;
@@ -1230,6 +1551,7 @@ export class PhoneAgentRunner {
   private lastTapNorm: { nx: number; ny: number } | null = null;
   private consecutiveTapStreak = 0;
   private readonly vlmMaxSide: number;
+  private readonly baseUrl: string;
 
   constructor(
     private readonly adb: ADBController,
@@ -1246,6 +1568,7 @@ export class PhoneAgentRunner {
     private readonly useUiTree = true,
     private readonly extras?: AgentRunnerExtras,
   ) {
+    this.baseUrl = baseUrl;
     this.client = new OpenAI({ apiKey, baseURL: baseUrl, timeout: VLM_ATTEMPT_TIMEOUT_MS, maxRetries: 0 });
     this.safety = new SafetyMonitor(safetyConfig);
     this.loop = loopConfig;
@@ -1362,14 +1685,27 @@ export class PhoneAgentRunner {
     width: number,
     height: number,
   ): Promise<ActionPayload> {
-    const recent = this.history.length ? this.history.slice(-8).join("\n") : "（本轮尚无历史操作）";
+    const recent = this.history.length ? this.history.slice(-16).join("\n") : "（本轮尚无历史操作）";
+    const kwCountMap = new Map<string, number>();
+    for (const entry of this.collectedEntries) {
+      const kw = cleanFieldText(entry.payload.keyword);
+      if (kw) kwCountMap.set(kw, (kwCountMap.get(kw) ?? 0) + 1);
+    }
+    const kwSummaryLine = kwCountMap.size
+      ? `各关键词已采篇数：${Array.from(kwCountMap.entries()).map(([k, n]) => `${k} ${n}篇`).join(" | ")}\n`
+      : "";
+    const sliceStart = Math.max(0, this.collectedEntries.length - 30);
     const collectedSection = this.collectedEntries.length
-      ? `本轮已采集清单（共 ${this.collectedEntries.length} 条，请勿重复点击或重复 collect；请核对任务中的所有关键词与步骤，按顺序推进避免遗漏）：\n` +
+      ? `本轮已采集清单（共 ${this.collectedEntries.length} 条，请勿重复点击已完成条目；若仍在当前详情页补充字段或列表项，可继续 collect 自动合并去重；请核对任务进度）：\n` +
+        kwSummaryLine +
         this.collectedEntries
           .slice(-30)
           .map((entry, idx) => {
             const kw = entry.payload.keyword ? `[${entry.payload.keyword}] ` : "";
-            return `${idx + 1}. ${kw}${summarizeCollectedPayload(entry.payload)}`;
+            const cLen = Array.isArray(entry.payload.comments) ? entry.payload.comments.length : 0;
+            const cTotal = cleanFieldText(entry.payload.comments_count);
+            const commentNote = cLen > 0 || cTotal ? `（评论 ${cLen}${cTotal ? `/${cTotal}` : ""}）` : "";
+            return `${sliceStart + idx + 1}. ${kw}${summarizeCollectedPayload(entry.payload)}${commentNote}`;
           })
           .join("\n") +
         "\n\n"
@@ -1397,11 +1733,63 @@ export class PhoneAgentRunner {
       this.extras?.collectFieldSpecs?.length
         ? this.extras.collectFieldSpecs
         : normalizeCollectFieldSpecs(this.extras?.collectFields);
+    const activeEntry =
+      this.activeCollectedIndex !== null ? this.collectedEntries[this.activeCollectedIndex] : undefined;
+    let activeCollectedSection = "";
+    if (activeEntry) {
+      const p = activeEntry.payload;
+      const comments = Array.isArray(p.comments) ? p.comments : [];
+      const presentKeys = Object.entries(p)
+        .filter(([k, v]) => {
+          if (k === "app_package") return false;
+          if (Array.isArray(v)) return v.length > 0;
+          return Boolean(cleanFieldText(v));
+        })
+        .map(([k]) => k);
+      const missingTemplateKeys = collectFieldSpecs
+        .map((f) => f.key)
+        .filter((k) => {
+          const v = p[k];
+          if (Array.isArray(v)) return v.length === 0;
+          return !cleanFieldText(v);
+        });
+      const arrayProgressLines: string[] = [];
+      const hasCommentsSpec = collectFieldSpecs.some((f) => f.key === "comments");
+      if (comments.length > 0 || hasCommentsSpec) {
+        arrayProgressLines.push(
+          `comments：已采 ${comments.length} 条${p.comments_count ? ` / 页面总数 ${p.comments_count}` : ""}`,
+        );
+        if (comments.length > 0) {
+          const previews = comments.slice(-3).map((c) => {
+            const flat = c.replace(/\s+/g, " ").trim();
+            return flat.length > 45 ? `${flat.slice(0, 45)}…` : flat;
+          });
+          arrayProgressLines.push(`最近已采：${previews.map((c) => `「${c}」`).join("；")}`);
+        }
+      }
+      for (const [k, v] of Object.entries(p)) {
+        if (k === "comments" || k === "tags" || !Array.isArray(v) || v.length === 0) continue;
+        arrayProgressLines.push(`${k}：已采 ${v.length} 条`);
+      }
+      activeCollectedSection =
+        `【当前活跃采集记录（同页增量上下文）】\n` +
+        `当前条目：${summarizeCollectedPayload(p)}${p.keyword ? ` | 关键词：${p.keyword}` : ""}\n` +
+        `已采字段：${presentKeys.join(", ") || "无"}${missingTemplateKeys.length ? ` | 尚未采模板字段：${missingTemplateKeys.join(", ")}` : ""}\n` +
+        (arrayProgressLines.length ? `${arrayProgressLines.join("\n")}\n` : "") +
+        `提示：若仍在同一详情页，继续滚动并 collect 新出现的内容即可自动合并去重（不会重复计条）；若已点进另一篇新内容，首次 collect 请带上 title 或 author 以避免合并到上一条；确认采集完整后再离开当前页。\n\n`;
+    }
     const collectSchemaSection = collectFieldSpecs.length
       ? `【采集字段模板限制（严格遵循）】\n` +
         `允许采集的字段清单：\n` +
         collectFieldSpecs.map((f) => (f.label && f.label !== f.key ? `- ${f.key}（${f.label}）` : `- ${f.key}`)).join("\n") +
-        `\n要求：①执行 action="collect" 时，collected 对象只能使用上述英文属性名（key），禁止使用中文键名，也不要擅自新增模板之外的多余字段；②页面确实不存在的字段可省略；③标签/评论等列表字段传 JSON 数组；④严格按照屏幕上原文的真实排版与换行采集：原文换行处写 \\n、空行段落写 \\n\\n，清单/分点逐行保留，禁止把多段文字压成一整行，也不要擅自改动原文排版。\n\n`
+        `\n要求：①执行 action="collect" 时，collected 对象只能使用上述英文属性名（key），禁止使用中文键名，也不要擅自新增模板之外的多余字段；②页面确实不存在的字段可省略；③列表字段传 JSON 数组，页面可见对应内容时勿省略留空；④严格按照屏幕上原文的真实排版与换行采集：原文换行处写 \\n、空行段落写 \\n\\n，清单/分点逐行保留，禁止把多段文字压成一整行，也不要擅自改动原文排版。\n\n`
+      : "";
+    const lastStepSection = this.lastActionSummary
+      ? `【上一步结果】${this.lastActionSummary} → ${
+          this.safety.didLastScreenChange()
+            ? "画面已变化"
+            : "画面几乎无变化（若为滑屏可能已到底部，若为点击可能未生效）"
+        }\n\n`
       : "";
     const tapFeedbackHint =
       this.consecutiveTapStreak >= 2 && this.lastTapNorm
@@ -1409,24 +1797,32 @@ export class PhoneAgentRunner {
         : this.consecutiveTapStreak === 1 && this.lastTapNorm
           ? `\n【点击位置回显】截图上的红色准星标记了上一步 tap 的实际落点（归一化坐标 (${this.lastTapNorm.nx}, ${this.lastTapNorm.ny})）。若目标未打开，请对比红圈与图标位置修正坐标后再试，勿重复原坐标或混淆像素坐标。\n`
           : "";
+    const workingMemorySection = this.workingMemory ? `【任务进度备忘】${this.workingMemory}\n\n` : "";
     const userText =
       `任务目标：${this.task}${loopHint}\n` +
+      workingMemorySection +
       personaSection +
       collectSchemaSection +
       `本轮第 ${roundStep}/${this.safety.config.maxSteps} 步（累计第 ${this.totalSteps + 1} 步），设备分辨率：${width}x${height}\n` +
       `当前窗口：${currentApp}\n` +
       uiTreeSection +
       collectedSection +
+      activeCollectedSection +
+      lastStepSection +
       `本轮最近操作记录：\n${recent}\n${tapFeedbackHint}\n` +
       (this.useUiTree
         ? "请结合截图与控件树给出下一步 JSON 动作。"
         : "请结合截图给出下一步 JSON 动作。");
 
-    const systemPrompt = this.useUiTree ? SYSTEM_PROMPT : PURE_VISION_SYSTEM_PROMPT;
+    const systemPrompt = buildSystemPrompt(this.useUiTree, isLoop);
     const ac = new AbortController();
     this.activeAbortController = ac;
 
-    const invokeCompletion = async (includeReasoningEffort: boolean, enforceJsonFormat = false) => {
+    const invokeCompletion = async (
+      includeReasoningEffort: boolean,
+      includeResponseFormat: boolean,
+      enforceJsonFormat = false,
+    ) => {
       const messages: Array<Record<string, unknown>> = [
         { role: "system", content: systemPrompt },
         {
@@ -1448,8 +1844,11 @@ export class PhoneAgentRunner {
         temperature: 0.1,
         messages,
       };
+      if (includeResponseFormat) {
+        reqBody.response_format = { type: "json_object" };
+      }
       if (includeReasoningEffort && this.extras?.reasoningEffort) {
-        reqBody.reasoning_effort = this.extras.reasoningEffort;
+        Object.assign(reqBody, buildReasoningRequestParams(this.baseUrl, this.extras.reasoningEffort));
       }
       const exec = async () => {
         const attemptAc = new AbortController();
@@ -1462,12 +1861,35 @@ export class PhoneAgentRunner {
         const attemptTimer = setTimeout(() => {
           attemptAc.abort(new Error("Request timed out."));
         }, VLM_ATTEMPT_TIMEOUT_MS);
+        let reqBytes = 0;
         try {
-          return await this.client.chat.completions.create(
+          reqBytes = Buffer.byteLength(JSON.stringify(reqBody));
+        } catch {
+          // ignore
+        }
+        try {
+          const out = await this.client.chat.completions.create(
             reqBody as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
             { signal: attemptAc.signal },
           );
+          try {
+            this.extras?.onLlmUsage?.({
+              ok: true,
+              req_bytes: reqBytes,
+              resp_bytes: Buffer.byteLength(JSON.stringify(out)),
+              prompt_tokens: out.usage?.prompt_tokens ?? 0,
+              completion_tokens: out.usage?.completion_tokens ?? 0,
+            });
+          } catch {
+            // stats must never break a run
+          }
+          return out;
         } catch (err) {
+          try {
+            this.extras?.onLlmUsage?.({ ok: false, req_bytes: reqBytes, resp_bytes: 0, prompt_tokens: 0, completion_tokens: 0 });
+          } catch {
+            // ignore
+          }
           if (attemptAc.signal.aborted && !ac.signal.aborted) {
             throw new Error("Request timed out.");
           }
@@ -1483,10 +1905,12 @@ export class PhoneAgentRunner {
     try {
       let lastErr: unknown;
       let allowReasoningEffort = Boolean(this.extras?.reasoningEffort);
+      let allowResponseFormat = true;
       let enforceJsonFormat = false;
+      let paramFallbacks = 0;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const resp = await invokeCompletion(allowReasoningEffort, enforceJsonFormat);
+          const resp = await invokeCompletion(allowReasoningEffort, allowResponseFormat, enforceJsonFormat);
           const msgObj = resp.choices[0]?.message as
             | { content?: unknown; reasoning_content?: unknown }
             | undefined;
@@ -1498,13 +1922,35 @@ export class PhoneAgentRunner {
         } catch (err) {
           lastErr = err;
           const errText = err instanceof Error ? err.message : String(err);
+          const canParamFallback = !this.stopRequested && !ac.signal.aborted && paramFallbacks < 2;
           if (
+            canParamFallback &&
+            allowResponseFormat &&
+            /response_format|json_object|json_schema/i.test(errText)
+          ) {
+            allowResponseFormat = false;
+            paramFallbacks++;
+            attempt--;
+            continue;
+          }
+          if (
+            canParamFallback &&
             allowReasoningEffort &&
-            !this.stopRequested &&
-            !ac.signal.aborted &&
-            /reasoning_effort|unsupported|unknown.*field|invalid.*parameter/i.test(errText)
+            /reasoning_effort|enable_thinking|thinking_budget|unsupported|unknown.*field|invalid.*parameter/i.test(errText)
           ) {
             allowReasoningEffort = false;
+            paramFallbacks++;
+            attempt--;
+            continue;
+          }
+          if (
+            canParamFallback &&
+            allowResponseFormat &&
+            /unsupported|unknown.*field|invalid.*parameter/i.test(errText)
+          ) {
+            allowResponseFormat = false;
+            paramFallbacks++;
+            attempt--;
             continue;
           }
           if (
@@ -1599,13 +2045,6 @@ export class PhoneAgentRunner {
     const frameMeta = await frameImg.metadata().catch(() => null);
     const captureMs = Date.now() - capT0;
 
-    const tapMarker = this.consecutiveTapStreak >= 1 ? this.lastTapNorm : null;
-    const needScreenSig =
-      this.safety.config.maxSameScreen > 0 || (this.safety.config.maxRepeatActions ?? 4) > 0;
-    const [screenSig, imgB64] = await Promise.all([
-      needScreenSig ? computeScreenSignatureFromSharp(frameImg.clone()) : Promise.resolve(null),
-      encodeSharpForVlm(frameImg.clone(), frameMeta, this.vlmMaxSide, tapMarker),
-    ]);
     const oriented = orientScreenSize(baseWidth, baseHeight, frameMeta?.width, frameMeta?.height);
 
     let uiNodes: UiNode[] = [];
@@ -1617,6 +2056,9 @@ export class PhoneAgentRunner {
         uiNodes = xml ? parseUiHierarchyXml(xml, oriented.width, oriented.height) : [];
         const { justSuspended } = this.uiTreeBreaker.recordResult(uiNodes.length);
         uiTreeText = formatUiTreeForPrompt(uiNodes);
+        if (uiTreeMs >= 1200 && uiNodes.length > 0) {
+          uiTreeText = `（提示：控件树抓取耗时 ${(uiTreeMs / 1000).toFixed(1)}s，若页面刚跳转，请优先以最新截图为准核对位置）\n${uiTreeText}`;
+        }
         uiTreeNote = justSuspended
           ? ` · 控件树${uiNodes.length}节点（当前应用已自动暂停抓取）`
           : ` · 控件树${uiNodes.length}节点`;
@@ -1626,6 +2068,12 @@ export class PhoneAgentRunner {
         uiTreeNote = " · 已跳过控件树";
       }
     }
+
+    const needScreenSig =
+      this.safety.config.maxSameScreen > 0 || (this.safety.config.maxRepeatActions ?? 4) > 0;
+    const screenSig = needScreenSig
+      ? await computeScreenSignatureFromSharp(frameImg.clone())
+      : null;
 
     if (screenSig) {
       const uiDigest = this.useUiTree ? buildUiTreeDigest(uiNodes) : "";
@@ -1639,6 +2087,21 @@ export class PhoneAgentRunner {
     } else {
       this.lastStepErrored = false;
     }
+
+    const curPkg = extractAppPackage(currentApp) || currentApp;
+    if (this.pendingHistoryOutcomeIdx !== null && this.history[this.pendingHistoryOutcomeIdx]) {
+      const changedTag = this.safety.didLastScreenChange() ? "画面已变化" : "画面几乎无变化";
+      const appTag = curPkg && this.lastObservedApp && curPkg !== this.lastObservedApp ? `，切至 ${curPkg}` : "";
+      this.history[this.pendingHistoryOutcomeIdx] += ` [结果: ${changedTag}${appTag}]`;
+      this.pendingHistoryOutcomeIdx = null;
+    }
+    this.lastObservedApp = curPkg;
+
+    const tapMarker =
+      this.consecutiveTapStreak >= 2 || (this.consecutiveTapStreak === 1 && !this.safety.didLastScreenChange())
+        ? this.lastTapNorm
+        : null;
+    const imgB64 = await encodeSharpForVlm(frameImg.clone(), frameMeta, this.vlmMaxSide, tapMarker);
 
     const vlmT0 = Date.now();
     const actionObj = await this.askVlm(
@@ -1714,7 +2177,7 @@ export class PhoneAgentRunner {
         const nx = toNorm(pt.x, stepWidth);
         const ny = toNorm(pt.y, stepHeight);
         if (bridge.injectTouch(this.serial, { action: "down", nx, ny, w: stepWidth, h: stepHeight })) {
-          await Bun.sleep(45);
+          await Bun.sleep(42 + Math.floor(Math.random() * 36));
           bridge.injectTouch(this.serial, { action: "up", nx, ny, w: stepWidth, h: stepHeight });
           return { coordsInfo: pt, targetNode };
         }
@@ -1746,7 +2209,7 @@ export class PhoneAgentRunner {
         stepWidth,
         stepHeight,
       );
-      const dur = clampDuration(actionObj.duration_ms, 350, 50, 5000);
+      const dur = computeSwipeDurationMs(p1, p2, stepWidth, stepHeight, actionObj.duration_ms);
       if (bridge?.hasControl(this.serial)) {
         const ok = await bridge.injectSwipe(this.serial, {
           nx1: toNorm(p1.x, stepWidth),
@@ -1766,7 +2229,33 @@ export class PhoneAgentRunner {
     }
     if (action === "type") {
       const typedText = String(actionObj.text ?? "");
+      let focusCoords: Record<string, number> | undefined;
+      if (targetNode || hasFallbackCoords) {
+        const pt = resolvePoint();
+        focusCoords = pt;
+        let injected = false;
+        if (bridge?.hasControl(this.serial)) {
+          const nx = toNorm(pt.x, stepWidth);
+          const ny = toNorm(pt.y, stepHeight);
+          if (bridge.injectTouch(this.serial, { action: "down", nx, ny, w: stepWidth, h: stepHeight })) {
+            await Bun.sleep(45);
+            bridge.injectTouch(this.serial, { action: "up", nx, ny, w: stepWidth, h: stepHeight });
+            injected = true;
+          }
+        }
+        if (!injected) {
+          await this.adb.tap(this.serial, pt.x, pt.y);
+        }
+        await this.interruptibleSleep(200);
+      }
       await this.adb.inputText(this.serial, typedText, { clear: Boolean(actionObj.clear) });
+      let submitNote = "";
+      if (actionObj.submit === true) {
+        if (!bridge?.injectKeycode(this.serial, "KEYCODE_ENTER")) {
+          await this.adb.keyevent(this.serial, "KEYCODE_ENTER");
+        }
+        submitNote = " [+回车提交]";
+      }
       const personaCfg = this.extras?.personaConfig;
       let extraNote = "";
       if (personaCfg && isCommentTypingAction(actionObj.thought ?? "", typedText, actionObj)) {
@@ -1791,7 +2280,7 @@ export class PhoneAgentRunner {
           extraNote = personaCfg.persona ? ` [人设评论·${personaCfg.persona.name}]` : " [评论发送]";
         }
       }
-      return { targetNode, extraNote };
+      return { coordsInfo: focusCoords, targetNode, extraNote: `${extraNote}${submitNote}` };
     }
     if (action === "launch_app") {
       const rawUserId = actionObj.user_id;
@@ -1802,7 +2291,7 @@ export class PhoneAgentRunner {
         Number.isInteger(Number(rawUserId))
           ? Number(rawUserId)
           : undefined;
-      const rawApp = String(actionObj.app ?? actionObj.text ?? "");
+      const rawApp = resolveAppTarget(actionObj);
       const effectiveApp =
         explicitUserId === undefined && (this.extras?.preferredAppUser ?? null) === null
           ? inferLaunchAppQuery(this.task, rawApp)
@@ -1817,8 +2306,27 @@ export class PhoneAgentRunner {
         this.extras?.collectFieldSpecs?.length
           ? this.extras.collectFieldSpecs
           : normalizeCollectFieldSpecs(this.extras?.collectFields);
+      const rawRefItems =
+        Array.isArray(actionObj.element_ids) && actionObj.element_ids.length > 0
+          ? extractCollectedFromUiNodes(
+              actionObj.element_ids,
+              uiNodes,
+              actionObj.collected && !Array.isArray(actionObj.collected) && typeof actionObj.collected === "object"
+                ? (actionObj.collected as Record<string, unknown>)
+                : undefined,
+            )
+          : [];
+      const effectiveActionObj: ActionPayload =
+        rawRefItems.length > 0
+          ? {
+              ...actionObj,
+              collected: (Array.isArray(actionObj.collected)
+                ? [...rawRefItems, ...actionObj.collected]
+                : rawRefItems) as unknown as CollectedPostPayload,
+            }
+          : actionObj;
       const items = normalizeCollectedPayloads(
-        actionObj,
+        effectiveActionObj,
         context?.currentApp,
         allowedSpecs.length ? allowedSpecs : undefined,
       );
@@ -1835,28 +2343,53 @@ export class PhoneAgentRunner {
       let updatedCount = 0;
       let skippedCount = 0;
       let primaryItem: CollectedPostPayload | undefined;
+      let activeMatchedIndex: number | null = null;
 
       for (const item of items) {
-        const key = getCollectedDedupKey(item);
-        const existing = this.collectedEntries.find((e) => e.key === key);
+        let candidate = item;
+        let existingIdx = -1;
+        if (items.length === 1 && this.activeCollectedIndex !== null) {
+          const activeEntry = this.collectedEntries[this.activeCollectedIndex];
+          if (activeEntry && shouldAttachToActiveCollected(activeEntry.payload, item)) {
+            candidate = {
+              ...item,
+              ...(!item.title && activeEntry.payload.title ? { title: activeEntry.payload.title } : {}),
+              ...(!item.author && activeEntry.payload.author ? { author: activeEntry.payload.author } : {}),
+              ...(!item.keyword && activeEntry.payload.keyword ? { keyword: activeEntry.payload.keyword } : {}),
+              ...(!item.app_package && activeEntry.payload.app_package ? { app_package: activeEntry.payload.app_package } : {}),
+            };
+            existingIdx = this.activeCollectedIndex;
+          }
+        }
+        const key = getCollectedDedupKey(candidate);
+        if (existingIdx < 0) {
+          existingIdx = this.collectedEntries.findIndex((e) => e.key === key);
+        }
+        const existing = existingIdx >= 0 ? this.collectedEntries[existingIdx] : undefined;
         if (!existing) {
-          this.collectedEntries.push({ key, payload: item });
-          this.extras?.onCollect?.(item, { round, step });
+          const newIdx = this.collectedEntries.length;
+          this.collectedEntries.push({ key, payload: candidate });
+          this.extras?.onCollect?.(candidate, { round, step });
           insertedCount++;
-          if (!primaryItem) primaryItem = item;
+          if (!primaryItem) primaryItem = candidate;
+          activeMatchedIndex = newIdx;
         } else {
-          const { merged, changed } = mergeCollectedPayloads(existing.payload, item);
+          const { merged, changed } = mergeCollectedPayloads(existing.payload, candidate);
           if (changed) {
             const previousPayload = existing.payload;
             existing.payload = merged;
+            existing.key = getCollectedDedupKey(merged);
             this.extras?.onCollect?.(merged, { round, step, previousPayload });
             updatedCount++;
             if (!primaryItem) primaryItem = merged;
           } else {
             skippedCount++;
           }
+          activeMatchedIndex = existingIdx;
         }
       }
+
+      this.activeCollectedIndex = items.length === 1 ? activeMatchedIndex : null;
 
       if (insertedCount === 0 && updatedCount === 0) {
         const dupLabel = summarizeCollectedPayload(items[0]!);
@@ -1879,10 +2412,23 @@ export class PhoneAgentRunner {
       if (skippedCount > 0) {
         parts.push(`跳过重复 ${skippedCount} 条`);
       }
+      const allowedKeySet = allowedSpecs.length ? new Set(allowedSpecs.map((s) => s.key)) : null;
+      const hints: string[] = [];
+      const commentLen = Array.isArray(displayItem.comments) ? displayItem.comments.length : 0;
+      const totalCommentCount = parsePositiveCount(displayItem.comments_count);
+      if ((!allowedKeySet || allowedKeySet.has("comments")) && totalCommentCount > 0 && commentLen === 0) {
+        hints.push(`评论区待补采（页面总评 ${displayItem.comments_count}，当前已采 0 条，请上滑进入评论区继续 collect）`);
+      } else if (commentLen > 0) {
+        hints.push(`已采评论 ${commentLen}${displayItem.comments_count ? `/${displayItem.comments_count}` : ""} 条`);
+      }
+      if (allowedKeySet?.has("author") && !displayItem.author) {
+        hints.push("缺 author");
+      }
+      const hintSuffix = hints.length ? `；${hints.join("；")}` : "";
       return {
         targetNode,
         collected: displayItem,
-        extraNote: ` [${parts.join("，")}]`,
+        extraNote: ` [${parts.join("，")}${hintSuffix}]`,
       };
     }
     if (action === "back") {
@@ -1911,6 +2457,11 @@ export class PhoneAgentRunner {
     let roundStep = 1;
     this.lastTapNorm = null;
     this.consecutiveTapStreak = 0;
+    this.activeCollectedIndex = null;
+    this.lastActionSummary = "";
+    this.workingMemory = "";
+    this.lastObservedApp = "";
+    this.pendingHistoryOutcomeIdx = null;
 
     while (true) {
       if (this.stopRequested) {
@@ -1975,15 +2526,21 @@ export class PhoneAgentRunner {
           this.emitInterrupted(round, roundStep, errAbort);
           return "aborted";
         }
+        const failSummary = `Step ${roundStep} [FAILED]: 观测/决策异常 -> ${msg.slice(0, 160)}`;
+        this.lastActionSummary = failSummary;
+        this.history.push(failSummary);
+        this.pendingHistoryOutcomeIdx = null;
         await this.interruptibleSleep(1500);
         roundStep++;
         continue;
       }
 
-      const { actionObj, uiNodes, currentApp, captureSource, stepWidth, stepHeight, uiTreeNote, captureMs, uiTreeMs, vlmMs } = obs;
-      const rawAction = actionObj.action.toLowerCase().trim();
-      const action = rawAction === "click" ? "tap" : rawAction;
+      const { actionObj, uiNodes, currentApp, captureSource, stepWidth, stepHeight, captureMs, uiTreeMs, vlmMs } = obs;
+      const action = normalizeActionName(actionObj.action);
       const thought = (actionObj.thought ?? "").trim();
+      if (typeof actionObj.memory === "string" && actionObj.memory.trim()) {
+        this.workingMemory = actionObj.memory.trim().slice(0, 400);
+      }
 
       if (action === "finish") {
         this.onEvent({
@@ -2133,6 +2690,11 @@ export class PhoneAgentRunner {
           this.emitInterrupted(round, roundStep, errAbort);
           return "aborted";
         }
+        const failTarget = action === "launch_app" ? `(${resolveAppTarget(actionObj)})` : "";
+        const failSummary = `Step ${roundStep} [FAILED]: ${action}${failTarget} -> ${msg.slice(0, 160)}`;
+        this.lastActionSummary = failSummary;
+        this.history.push(failSummary);
+        this.pendingHistoryOutcomeIdx = null;
         await this.interruptibleSleep(1200);
         roundStep++;
         continue;
@@ -2146,6 +2708,9 @@ export class PhoneAgentRunner {
 
       if (action === "wait" || (action === "collect" && collectedItem)) {
         this.safety.resetSameScreen();
+      }
+      if (action === "back" || action === "home" || action === "type" || action === "launch_app") {
+        this.activeCollectedIndex = null;
       }
       if (action === "tap" && coordsInfo && typeof coordsInfo.x === "number" && typeof coordsInfo.y === "number") {
         this.consecutiveTapStreak += 1;
@@ -2177,7 +2742,10 @@ export class PhoneAgentRunner {
           historyCoordsNote = ` ${JSON.stringify(coordsInfo)}`;
         }
       }
-      this.history.push(`Step ${roundStep}: ${action}${nodeNote}${extraNote}${historyCoordsNote} - ${thought}`);
+      const stepEntry = `Step ${roundStep}: ${action}${nodeNote}${extraNote}${historyCoordsNote}`;
+      this.lastActionSummary = stepEntry;
+      this.history.push(`${stepEntry} - ${thought}`);
+      this.pendingHistoryOutcomeIdx = this.history.length - 1;
       this.onEvent({
         type: "step",
         step: this.totalSteps,
@@ -2207,8 +2775,12 @@ export class PhoneAgentRunner {
             : 300
           : (ACTION_MIN_SETTLE_MS[action] ?? 0);
       const settleMs =
-        action === "wait" || action === "collect" ? Math.min(250, baseDelayMs) : Math.max(baseDelayMs, minSettle);
-      await this.interruptibleSleep(settleMs);
+        action === "collect"
+          ? 0
+          : action === "wait"
+            ? Math.min(250, baseDelayMs)
+            : Math.max(baseDelayMs, minSettle);
+      if (settleMs > 0) await this.interruptibleSleep(settleMs);
     }
   }
 

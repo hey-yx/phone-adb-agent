@@ -26,6 +26,7 @@
     "prestart": "bun run build:web && bun run build:docs",
     "start": "bun run src/index.ts",
     "seed": "bun run src/seed-cli.ts",
+    "seed:test-tasks": "bun run src/seed-cli.ts --file test-tasks.seed.json",
     "test": "bun test",
     "typecheck": "tsc --noEmit && tsc -p web/tsconfig.json --noEmit"
   },
@@ -43,6 +44,7 @@
   "dependencies": {
     "@dicebear/collection": "^9.4.2",
     "@dicebear/core": "^9.2.2",
+    "echarts": "^6.1.0",
     "elysia": "^1.4.32",
     "openai": "^7.62.0",
     "react": "^19.3.1",

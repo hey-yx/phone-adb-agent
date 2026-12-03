@@ -25,6 +25,7 @@ import {
   writeAvatarFile,
 } from "./profile-assets";
 import type { ScrcpyStreamManager } from "./scrcpy-stream";
+import { getRunTracePath, pruneOldRecordingVideos, resolveRecordingsDir, RunRecorder } from "./run-recorder";
 import { extractOpenAiMessageText, resolveModelCredentials } from "./utils";
 
 let cachedTestPngDataUrl: string | null = null;
@@ -185,6 +186,7 @@ export class AgentManager {
   private readonly states = new Map<string, RuntimeState>();
   private readonly cleanupPendingBySerial = new Map<string, Promise<void>>();
   private readonly startingBySerial = new Set<string>();
+  private readonly recorders = new Map<number, RunRecorder>();
   private readonly vlmLimiter = new VlmConcurrencyLimiter(
     Math.min(16, Math.max(1, Math.round(Number(process.env.VLM_MAX_CONCURRENT) || 3))),
   );
@@ -223,6 +225,7 @@ export class AgentManager {
     }
 
     if (state.run_id !== null) {
+      this.recorders.get(state.run_id)?.recordAgentEvent(ev);
       this.db.appendTaskEvent({
         runId: state.run_id,
         round: ev.round ?? Math.max(1, state.current_round),
@@ -565,6 +568,16 @@ export class AgentManager {
       const useScrcpy = body.use_scrcpy ?? true;
       const useUiTree = body.use_ui_tree ?? true;
 
+      const recorder = new RunRecorder({
+        runId,
+        serial,
+        scrcpy: this.scrcpy,
+        recordingsDir: resolveRecordingsDir(this.db.dbPath),
+        enableVideo: useScrcpy,
+      });
+      this.recorders.set(runId, recorder);
+      recorder.start();
+
       const runner = new PhoneAgentRunner(
         this.adb,
         serial,
@@ -577,7 +590,7 @@ export class AgentManager {
           maxDurationSec: body.max_duration_sec,
           maxSameScreen: body.max_same_screen,
           maxConsecutiveErrors: body.max_consecutive_errors ?? 3,
-          maxRepeatActions: body.max_repeat_actions ?? (loopMode === "once" ? 4 : 0),
+          maxRepeatActions: body.max_repeat_actions ?? 4,
           stepDelaySec: body.step_delay_sec,
           confirmSensitiveActions: body.confirm_sensitive_actions,
         },
@@ -607,6 +620,7 @@ export class AgentManager {
             }
           },
           scheduleVlmCall: (fn, signal) => this.vlmLimiter.run(fn, signal),
+          onLlmUsage: (u) => this.db.addUsage(serial, { ...u, llm_calls: 1 }),
         },
       );
       state.runner = runner;
@@ -625,7 +639,25 @@ export class AgentManager {
             });
           }
         })
-        .finally(() => {
+        .finally(async () => {
+          const recorder = this.recorders.get(runId);
+          if (recorder) {
+            this.recorders.delete(runId);
+            try {
+              const rec = await recorder.stop();
+              this.db.setTaskRunRecording(runId, rec.videoAvailable, rec.traceAvailable);
+              if (rec.videoAvailable) {
+                const recDir = resolveRecordingsDir(this.db.dbPath);
+                const prunedIds = pruneOldRecordingVideos(recDir, 20);
+                for (const oldRunId of prunedIds) {
+                  const hasTrace = Boolean(recDir && existsSync(getRunTracePath(recDir, oldRunId)));
+                  this.db.setTaskRunRecording(oldRunId, false, hasTrace);
+                }
+              }
+            } catch {
+              // ignore recorder finalize error
+            }
+          }
           if (state.runner === runner) {
             state.runner = null;
           }

@@ -79,7 +79,7 @@ bun run start
 
 ::: tip 常用辅助命令
 - 单独检查本机 `adb` / `scrcpy` / `ffmpeg` 是否就绪：`bun run doctor`
-- 按自己的业务初始化或增量补充人设、话术库、采集限制与任务模板：`cp seed.example.json seed.json && bun run seed`
+- 按自己的业务初始化或增量补充人设、话术库、采集限制与任务模板：`cp seed.example.json seed.json && bun run seed`（也可以直接用大白话让 AI 编程助手生成 `seed.json` 并一键导入，详见 [让 AI 一句话写入模板与配置](/guide/ai-config)）
 :::
 
 ---

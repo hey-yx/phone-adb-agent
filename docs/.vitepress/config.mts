@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig, type HeadConfig } from "vitepress";
+import { applyTableLayoutPlugin } from "./table-layout";
 
 const DEFAULT_TITLE = "Phone ADB Agent";
 const DEFAULT_DESCRIPTION =
@@ -108,7 +109,7 @@ function buildStructuredData(params: {
           name: "Phone ADB Agent",
           applicationCategory: "DeveloperApplication",
           operatingSystem: "macOS, Windows, Linux",
-          softwareVersion: "0.1.0",
+          softwareVersion: "0.2.0",
           description,
           url: IS_PUBLIC_DOCS ? DOCS_SITE_URL : APP_SITE_URL,
           documentation: DOCS_SITE_URL,
@@ -220,6 +221,11 @@ export default defineConfig({
   base: DOCS_BASE,
   cleanUrls: true,
   lastUpdated: true,
+  markdown: {
+    config(md) {
+      applyTableLayoutPlugin(md);
+    },
+  },
   transformPageData(pageData) {
     if (IS_PUBLIC_DOCS && pageData.relativePath === "index.md" && Array.isArray(pageData.frontmatter?.hero?.actions)) {
       pageData.frontmatter.hero.actions = pageData.frontmatter.hero.actions.filter(
@@ -413,8 +419,10 @@ export default defineConfig({
           { text: "控制台与首个任务", link: "/guide/first-task" },
           { text: "循环任务与自动换 IP", link: "/guide/loop-and-ip" },
           { text: "数据采集与导出", link: "/guide/data-collection" },
+          { text: "数据中心与统计看板", link: "/guide/data-center" },
           { text: "人设与评论话术库", link: "/guide/personas" },
           { text: "账号资料自动更新", link: "/guide/profile-assets" },
+          { text: "AI 一句话写入配置", link: "/guide/ai-config" },
           { text: "多机同屏与应用分身", link: "/guide/multi-device" },
         ],
       },

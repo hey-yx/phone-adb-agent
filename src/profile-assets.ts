@@ -148,22 +148,6 @@ export const NICKNAME_STYLES: NicknameStyleMeta[] = [
   },
 ];
 
-export const DEFAULT_PROFILE_UPDATE_CONFIG: ProfileUpdateConfig = {
-  enabled: false,
-  update_avatar: true,
-  update_nickname: true,
-  avatar_mode: "pool",
-  avatar_provider: "dicebear_lorelei",
-  avatar_custom_url: "",
-  avatar_custom_json_path: "",
-  avatar_group: "",
-  nickname_mode: "pool",
-  nickname_style: "mixed",
-  nickname_custom_url: "",
-  nickname_custom_json_path: "",
-  cleanup_avatar: true,
-};
-
 const VALID_AVATAR_PROVIDERS = new Set<AvatarProviderId>(AVATAR_PROVIDERS.map((p) => p.id));
 const VALID_NICKNAME_STYLES = new Set<NicknameStyleId>(NICKNAME_STYLES.map((s) => s.id));
 const UMAMI_DICEBEAR_STYLE = lorelei as Style<Record<string, unknown>>;

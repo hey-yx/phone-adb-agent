@@ -24,15 +24,16 @@ export const CLOUD_PROVIDER_PRESETS: Record<string, ProviderPreset> = {
     id: "qwen",
     label: "阿里云百炼 Qwen-VL",
     base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    default_model: "qwen-vl-max",
-    notes: "qwen-max 为纯文本模型无法直接看图；手机自动化请使用 qwen-vl-max / qwen-vl-plus / qwen3-vl-plus。",
+    default_model: "qwen3.8-flash",
+    notes: "默认推荐 Qwen3.8-Flash / Qwen3.7-Flash（原生多模态，极速低价）；需要更强复杂视觉推理可选 Qwen3.7-Plus 或 Qwen4-Max。",
     source: "builtin",
     requires_api_key: true,
     detected_kind: "cloud",
     models: [
-      { id: "qwen-vl-max", label: "Qwen-VL-Max", vision_confidence: "verified" },
-      { id: "qwen-vl-plus", label: "Qwen-VL-Plus", vision_confidence: "verified" },
-      { id: "qwen3-vl-plus", label: "Qwen3-VL-Plus", vision_confidence: "verified" },
+      { id: "qwen3.8-flash", label: "Qwen3.8-Flash", vision_confidence: "verified", reasoning: false },
+      { id: "qwen3.7-flash", label: "Qwen3.7-Flash", vision_confidence: "verified", reasoning: false },
+      { id: "qwen3.7-plus", label: "Qwen3.7-Plus", vision_confidence: "verified" },
+      { id: "qwen4-max", label: "Qwen4-Max", vision_confidence: "verified" },
     ],
   },
   zhipu: {
@@ -66,5 +67,3 @@ export const CLOUD_PROVIDER_PRESETS: Record<string, ProviderPreset> = {
     ],
   },
 };
-
-export const PROVIDER_PRESETS: Record<string, ProviderPreset> = CLOUD_PROVIDER_PRESETS;

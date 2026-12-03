@@ -1,4 +1,5 @@
 import { useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { api, isLoopbackBaseUrl } from "../api/client";
 import type {
   DiscoveredModelOption,
@@ -85,6 +86,7 @@ export function SettingsPanel({
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [probedModelsByUrl, setProbedModelsByUrl] = useState<Record<string, DiscoveredModelOption[]>>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [modeBeam, setModeBeam] = useState<{ mode: SpeedPresetId; seq: number } | null>(null);
 
   const normalizedBaseUrl = prefs.baseUrl.trim().replace(/\/+$/, "");
   const activePreset =
@@ -120,6 +122,7 @@ export function SettingsPanel({
     updatePref("useUiTree", preset.useUiTree);
     updatePref("vlmMaxSide", preset.vlmMaxSide);
     updatePref("reasoningEffort", preset.reasoningEffort);
+    setModeBeam((prev) => ({ mode: preset.id, seq: (prev?.seq ?? 0) + 1 }));
   };
 
   const probeCustomEndpoint = async () => {
@@ -200,13 +203,26 @@ export function SettingsPanel({
 
   return (
     <section
-      className="tab-panel"
+      className="tab-panel settings-tab-panel"
       id="panelSettings"
       role="tabpanel"
       aria-labelledby="tabSettings"
       hidden={!visible}
       data-enter={visible ? enterDir : undefined}
     >
+      {modeBeam &&
+        createPortal(
+          <div
+            key={modeBeam.seq}
+            className="mode-border-beam"
+            data-mode={modeBeam.mode}
+            aria-hidden="true"
+            onAnimationEnd={() =>
+              setModeBeam((cur) => (cur && cur.seq === modeBeam.seq ? null : cur))
+            }
+          />,
+          document.body,
+        )}
       <div className="view-header">
         <div>
           <h1 className="view-title">模型与运行设置</h1>
@@ -426,10 +442,17 @@ export function SettingsPanel({
             </div>
           </label>
 
-          <div className="notice-box" id="providerNote">
-            {activePreset?.notes ??
-              "提示：手机自动化需要支持看图的视觉模型，例如 qwen-vl-max / qwen3-vl-plus 或 glm-4v-plus。"}
-          </div>
+          {activePreset ? (
+            activePreset.notes ? (
+              <div className="notice-box" id="providerNote">
+                {activePreset.notes}
+              </div>
+            ) : null
+          ) : (
+            <div className="notice-box" id="providerNote">
+              提示：手机自动化需要支持看图的视觉模型，例如 qwen3.8-flash、qwen3.7-flash 或 qwen3.7-plus。
+            </div>
+          )}
         </div>
 
         <div className="grid-pane">
@@ -456,19 +479,42 @@ export function SettingsPanel({
                   <button
                     key={preset.id}
                     type="button"
+                    data-mode={preset.id}
                     className={`mode-preset-card${isActive ? " is-active" : ""}`}
                     aria-pressed={isActive}
                     onClick={() => applySpeedPreset(preset)}
                   >
-                    <strong className="mode-preset-title">{preset.title}</strong>
+                    <div className="mode-preset-head">
+                      <strong className="mode-preset-title">{preset.title}</strong>
+                      <span className="mode-preset-dot" aria-hidden="true" />
+                    </div>
                     <span className="mode-preset-desc">{preset.desc}</span>
                   </button>
                 );
               })}
             </div>
-            {!matchedSpeedPreset && (
-              <span className="field-hint">当前使用自定义高级参数（点击上方卡片可一键切换预设）。</span>
-            )}
+            <div
+              key={matchedSpeedPreset?.id ?? "custom"}
+              className="mode-preset-status"
+              data-mode={matchedSpeedPreset?.id ?? "custom"}
+              role="status"
+              aria-live="polite"
+            >
+              <span className="mode-preset-status-pulse" aria-hidden="true" />
+              <span className="mode-preset-status-text">
+                {matchedSpeedPreset
+                  ? `已启用「${matchedSpeedPreset.title}」：${
+                      matchedSpeedPreset.useUiTree ? "控件树 + 截图" : "纯视觉（跳过控件树）"
+                    } · ${matchedSpeedPreset.vlmMaxSide}px · 思考=${
+                      matchedSpeedPreset.reasoningEffort === "none"
+                        ? "关闭"
+                        : matchedSpeedPreset.reasoningEffort === "low"
+                          ? "低"
+                          : "中"
+                    }`
+                  : "当前使用自定义高级参数（点击上方卡片可一键切换预设）。"}
+              </span>
+            </div>
           </div>
 
           <div className="field">

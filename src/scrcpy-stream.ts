@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import net from "node:net";
 import { type ADBController, isDeviceDisconnectedError, isWirelessSerial } from "./adb";
 import type { CapturedFrame } from "./agent";
@@ -42,6 +42,16 @@ export interface VideoPacketEvent {
   height: number;
   isHevc: boolean;
   isReplay?: boolean;
+}
+
+export interface TouchInjectEvent {
+  serial: string;
+  action: "down" | "move" | "up";
+  nx: number;
+  ny: number;
+  w: number;
+  h: number;
+  atMs: number;
 }
 
 export interface StreamStatsSnapshot {
@@ -197,6 +207,7 @@ export class ScrcpyStreamManager {
   private readonly codecOptsBlacklist = new Set<string>();
   private readonly codecOptsBlacklistUntil = new Map<string, number>();
   private readonly rawFallbackSerials = new Set<string>();
+  private readonly touchListeners = new Map<string, Set<(ev: TouchInjectEvent) => void>>();
   private cachedEnv: ScrcpyEnvInfo | null = null;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -830,10 +841,11 @@ export class ScrcpyStreamManager {
       const forwardFlag = tunnelMode === "forward" ? " tunnel_forward=true" : "";
       const wireless = isWirelessSerial(serial);
       const highProfile = opts.maxSize >= 1080 || opts.maxFps >= 45;
-      const autoBitRate = wireless ? (highProfile ? 3_000_000 : 2_000_000) : highProfile ? 6_000_000 : 4_000_000;
+      // Wireless ADB is sensitive to Wi-Fi queue buildup and IDR keyframe spikes; use a leaner bitrate and 2s GOP.
+      const autoBitRate = wireless ? (highProfile ? 2_200_000 : 1_400_000) : highProfile ? 6_000_000 : 4_000_000;
       const videoBitRate = opts.bitRate ?? autoBitRate;
       const rawFlag = useRaw ? " raw_stream=true" : "";
-      const codecOptsFlag = useCodecOpts ? " video_codec_options=i-frame-interval=1" : "";
+      const codecOptsFlag = useCodecOpts ? ` video_codec_options=i-frame-interval=${wireless ? 2 : 1}` : "";
       const serverProc = Bun.spawn(
         [
           this.adbPath,
@@ -1056,6 +1068,12 @@ export class ScrcpyStreamManager {
               if (session.width > 0 && session.height > 0) {
                 for (const cb of session.controlListeners) cb(true);
               }
+            } else if (ctrlSock) {
+              try {
+                ctrlSock.destroy();
+              } catch {
+                // ignore
+              }
             }
           })
         : Promise.resolve();
@@ -1235,6 +1253,23 @@ export class ScrcpyStreamManager {
     return Boolean(s && !s.closed && s.controlSocket && !s.controlSocket.destroyed && s.width > 0 && s.height > 0);
   }
 
+  subscribeTouchEvents(serial: string, listener: (ev: TouchInjectEvent) => void): () => void {
+    let set = this.touchListeners.get(serial);
+    if (!set) {
+      set = new Set();
+      this.touchListeners.set(serial, set);
+    }
+    set.add(listener);
+    return () => {
+      const cur = this.touchListeners.get(serial);
+      if (!cur) return;
+      cur.delete(listener);
+      if (cur.size === 0) {
+        this.touchListeners.delete(serial);
+      }
+    };
+  }
+
   injectTouch(
     serial: string,
     input: { action: "down" | "move" | "up"; nx: number; ny: number; w?: number; h?: number },
@@ -1276,6 +1311,25 @@ export class ScrcpyStreamManager {
     try {
       s.lastControlAt = Date.now();
       s.controlSocket.write(packet);
+      const listeners = this.touchListeners.get(serial);
+      if (listeners && listeners.size > 0) {
+        const ev: TouchInjectEvent = {
+          serial,
+          action: input.action,
+          nx: input.nx,
+          ny: input.ny,
+          w: targetW,
+          h: targetH,
+          atMs: s.lastControlAt,
+        };
+        for (const listener of listeners) {
+          try {
+            listener(ev);
+          } catch {
+            // ignore listener error
+          }
+        }
+      }
       return true;
     } catch {
       try {
@@ -1295,17 +1349,31 @@ export class ScrcpyStreamManager {
     if (!this.injectTouch(serial, { action: "down", nx: input.nx1, ny: input.ny1, w: input.w, h: input.h })) {
       return false;
     }
-    const duration = Math.min(2000, Math.max(60, Math.round(input.durationMs ?? 200)));
-    const steps = Math.max(4, Math.min(12, Math.round(duration / 25)));
-    const stepDelay = Math.max(10, Math.round(duration / steps));
+    const duration = Math.min(2500, Math.max(60, Math.round(input.durationMs ?? 550)));
+    const dwellMs = duration >= 250 ? 90 : 0;
+    const moveDuration = Math.max(40, duration - dwellMs);
+    const steps = Math.max(6, Math.min(28, Math.round(moveDuration / 22)));
+    const stepDelay = Math.max(10, Math.round(moveDuration / steps));
+    const dx = input.nx2 - input.nx1;
+    const dy = input.ny2 - input.ny1;
+    const dist = Math.hypot(dx, dy) || 1;
+    const arcAmp = duration >= 150 ? 0.005 * (Math.random() > 0.5 ? 1 : -1) : 0;
+    const perpX = (-dy / dist) * arcAmp;
+    const perpY = (dx / dist) * arcAmp;
+
     for (let i = 1; i <= steps; i++) {
       await Bun.sleep(stepDelay);
-      const t = i / steps;
-      const nx = input.nx1 + (input.nx2 - input.nx1) * t;
-      const ny = input.ny1 + (input.ny2 - input.ny1) * t;
+      const linear = i / steps;
+      const ease = linear * linear * (3 - 2 * linear);
+      const arc = Math.sin(Math.PI * linear);
+      const nx = Math.min(1, Math.max(0, input.nx1 + dx * ease + perpX * arc));
+      const ny = Math.min(1, Math.max(0, input.ny1 + dy * ease + perpY * arc));
       if (!this.injectTouch(serial, { action: "move", nx, ny, w: input.w, h: input.h })) {
         return false;
       }
+    }
+    if (dwellMs > 0) {
+      await Bun.sleep(dwellMs);
     }
     this.injectTouch(serial, { action: "up", nx: input.nx2, ny: input.ny2, w: input.w, h: input.h });
     return true;

@@ -1,6 +1,5 @@
 export const SCRCPY_CODEC_H264 = 0x68323634; // "h264"
 export const SCRCPY_CODEC_H265 = 0x68323635; // "h265"
-export const SCRCPY_CODEC_AV1 = 0x00617631; // "av1"
 
 export const WS_FRAME_KIND_JPEG = 0x00;
 export const WS_FRAME_KIND_VIDEO = 0x01;

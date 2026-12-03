@@ -33,10 +33,15 @@ import {
 } from "../src/adb";
 import {
   buildActionRepeatSignature,
+  buildReasoningRequestParams,
+  buildSystemPrompt,
   encodeScreenshotForVlm,
   getCollectedDedupKey,
   inferLaunchAppQuery,
+  isDashScopeEndpoint,
   mergeCollectedPayloads,
+  computeSwipeDurationMs,
+  extractCollectedFromUiNodes,
   normalizeCollectedPayload,
   normalizeCollectedPayloads,
   normalizeCollectFields,
@@ -4262,5 +4267,803 @@ describe("Bugfix regressions", () => {
     expect(inputCalls).toEqual([{ text: "周三的阳光", clear: true }]);
     expect(events.some((e) => e.startsWith("error:"))).toBe(false);
     expect(events.some((e) => e.includes("就地快速重试"))).toBe(true);
+  });
+
+  test("Incremental collect merges comments across swipes, injects working memory & keyword counts, and backfills DB author/title in place", async () => {
+    const pngA = await makePng(35, 70, 105);
+    const pngB = await makePng(200, 160, 110);
+    const frames = [pngA, pngB, pngA, pngB, pngB, pngA];
+    let frameTurn = 0;
+    const fakeAdb = {
+      getScreenSize: async () => ({ width: 1080, height: 2400 }),
+      getCurrentApp: async () => "com.xingin.xhs",
+      dumpUiHierarchyXml: async () => "",
+      swipe: async () => {},
+      keyevent: async () => {},
+    } as unknown as ADBController;
+
+    const db = new AppDatabase(":memory:");
+    const runId = db.createTaskRun({
+      serial: "dev-inc-collect",
+      task: "采集小红书笔记与评论",
+      model: "qwen-vl-max",
+      base_url: "http://127.0.0.1:1/v1",
+      loop_mode: "once",
+      target_rounds: 1,
+    });
+
+    const prompts: string[] = [];
+    const events: string[] = [];
+    const runner = new PhoneAgentRunner(
+      fakeAdb,
+      "dev-inc-collect",
+      "采集小红书笔记与评论",
+      "sk-test",
+      "http://127.0.0.1:1/v1",
+      "qwen-vl-max",
+      { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.05 },
+      (ev) => {
+        if (ev.message) events.push(ev.message);
+      },
+      undefined,
+      undefined,
+      async () => ({ bytes: frames[frameTurn++] ?? pngA, source: "scrcpy" }),
+      false,
+      {
+        collectFieldSpecs: [
+          { key: "keyword", label: "关键词" },
+          { key: "title", label: "标题" },
+          { key: "author", label: "作者昵称" },
+          { key: "content", label: "正文内容" },
+          { key: "comments", label: "评论列表" },
+          { key: "comments_count", label: "评论数" },
+        ],
+        onCollect: (payload, meta) => {
+          db.upsertCollectedPost({
+            run_id: runId,
+            serial: "dev-inc-collect",
+            payload,
+            previousPayload: meta.previousPayload,
+          });
+        },
+      },
+    );
+
+    const replies = [
+      JSON.stringify({
+        thought: "先在顶部采集正文与基础信息",
+        action: "collect",
+        collected: {
+          keyword: "实习盖章",
+          title: "实习鉴定表怎么盖章",
+          content: "正文详情内容",
+          comments_count: "120",
+        },
+      }),
+      JSON.stringify({
+        thought: "上滑进入评论区",
+        action: "swipe",
+        x: 500,
+        y: 800,
+        x2: 500,
+        y2: 300,
+      }),
+      JSON.stringify({
+        thought: "补充第一屏评论并补全作者",
+        action: "collect",
+        collected: {
+          author: "小雪学姐",
+          comments: ["评论1：找人事盖章", "评论2：部门章不行"],
+        },
+      }),
+      JSON.stringify({
+        thought: "继续上滑看是否到底",
+        action: "swipe",
+        x: 500,
+        y: 800,
+        x2: 500,
+        y2: 300,
+      }),
+      JSON.stringify({
+        thought: "画面未变已到底部，返回列表",
+        action: "back",
+      }),
+      JSON.stringify({
+        thought: "全部结束",
+        action: "finish",
+        reason: "done",
+      }),
+    ];
+    let idx = 0;
+    (
+      runner as unknown as {
+        client: { chat: { completions: { create: (body: Record<string, unknown>) => Promise<unknown> } } };
+      }
+    ).client = {
+      chat: {
+        completions: {
+          create: async (body: Record<string, unknown>) => {
+            const messages = body.messages as Array<{ content: unknown }>;
+            const userMsg = messages[1]?.content as Array<{ type: string; text?: string }>;
+            prompts.push(userMsg.find((p) => p.type === "text")?.text ?? "");
+            const content = replies[idx++] ?? replies[replies.length - 1]!;
+            return { choices: [{ message: { content } }] };
+          },
+        },
+      },
+    };
+
+    await runner.run();
+
+    // First prompt has no previous step result; subsequent prompts include real-time screen-change feedback
+    expect(prompts[0]).not.toContain("【上一步结果】");
+    expect(prompts[1]).toContain("【上一步结果】Step 1: collect");
+    expect(prompts[1]).toContain("→ 画面已变化");
+    expect(prompts[4]).toContain("【上一步结果】Step 4: swipe");
+    expect(prompts[4]).toContain("→ 画面几乎无变化（若为滑屏可能已到底部");
+
+    // Prompt after first collect should include keyword counts, missing-field warning, and schema-free working memory
+    expect(prompts[1]).toContain("各关键词已采篇数：实习盖章 1篇");
+    expect(prompts[1]).toContain("【当前活跃采集记录（同页增量上下文）】");
+    expect(prompts[1]).toContain("当前条目：《实习鉴定表怎么盖章》");
+    expect(prompts[1]).toContain("comments：已采 0 条 / 页面总数 120");
+    expect(events.some((m) => m.includes("评论区待补采（页面总评 120，当前已采 0 条"))).toBe(true);
+    expect(events.some((m) => m.includes("缺 author"))).toBe(true);
+
+    // Prompt after incremental comment collect (prompt[3], before swipe/back) should show merged comments and author
+    expect(prompts[3]).toContain("【当前活跃采集记录（同页增量上下文）】");
+    expect(prompts[3]).toContain("当前条目：《实习鉴定表怎么盖章》 · 小雪学姐");
+    expect(prompts[3]).toContain("comments：已采 2 条 / 页面总数 120");
+    expect(prompts[3]).toContain("最近已采：「评论1：找人事盖章」；「评论2：部门章不行」");
+
+    // Prompt after back (prompt[5]) should clear active working memory
+    expect(prompts[5]).not.toContain("【当前活跃采集记录");
+    expect(prompts[5]).toContain("（评论 2/120）");
+
+    // SQLite should contain only 1 merged row with backfilled author and 2 comments
+    const rows = db.listCollectedPosts({ runId });
+    expect(rows.length).toBe(1);
+    expect(rows[0]?.author).toBe("小雪学姐");
+    expect(rows[0]?.title).toBe("实习鉴定表怎么盖章");
+    expect(JSON.parse(rows[0]?.comments_json ?? "[]")).toEqual(["评论1：找人事盖章", "评论2：部门章不行"]);
+    db.db.close();
+  });
+
+  test("Multi-screen comment memory preserves overlapping comment order across 3 swipes without duplication", async () => {
+    const png1 = await makePng(20, 40, 60);
+    const png2 = await makePng(60, 80, 100);
+    const png3 = await makePng(100, 120, 140);
+    const png4 = await makePng(140, 160, 180);
+    const png5 = await makePng(180, 200, 220);
+    const frames = [png1, png2, png3, png4, png4, png5, png5, png1];
+    let frameIdx = 0;
+
+    const fakeAdb = {
+      getScreenSize: async () => ({ width: 1080, height: 2400 }),
+      getCurrentApp: async () => "tv.danmaku.bili",
+      dumpUiHierarchyXml: async () => "",
+      swipe: async () => {},
+      keyevent: async () => {},
+    } as unknown as ADBController;
+
+    const db = new AppDatabase(":memory:");
+    const runId = db.createTaskRun({
+      serial: "dev-mem-3screens",
+      task: "B站单视频多屏评论记忆采集",
+      model: "qwen-vl-max",
+      base_url: "http://127.0.0.1:1/v1",
+      loop_mode: "once",
+      target_rounds: 1,
+    });
+
+    const prompts: string[] = [];
+    const runner = new PhoneAgentRunner(
+      fakeAdb,
+      "dev-mem-3screens",
+      "B站单视频多屏评论记忆采集",
+      "sk-test",
+      "http://127.0.0.1:1/v1",
+      "qwen-vl-max",
+      { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.05 },
+      () => {},
+      undefined,
+      undefined,
+      async () => ({ bytes: frames[frameIdx++] ?? png1, source: "scrcpy" }),
+      false,
+      {
+        collectFieldSpecs: [
+          { key: "title", label: "视频标题" },
+          { key: "author", label: "作者/UP主" },
+          { key: "comments_count", label: "评论数" },
+          { key: "comments", label: "评论列表" },
+        ],
+        onCollect: (payload, meta) => {
+          db.upsertCollectedPost({
+            run_id: runId,
+            serial: "dev-mem-3screens",
+            payload,
+            previousPayload: meta.previousPayload,
+          });
+        },
+      },
+    );
+
+    const replies = [
+      JSON.stringify({
+        thought: "采集视频顶部信息",
+        action: "collect",
+        collected: { title: "ADB 调试实战", author: "极客阿哲", comments_count: "6" },
+      }),
+      JSON.stringify({ thought: "滑到第1屏评论", action: "swipe", x: 500, y: 800, x2: 500, y2: 300 }),
+      JSON.stringify({
+        thought: "采第1屏评论",
+        action: "collect",
+        collected: { comments: ["C1: 很实用", "C2: 无线调试真香", "C3: 求开源地址"] },
+      }),
+      JSON.stringify({ thought: "滑到第2屏评论", action: "swipe", x: 500, y: 800, x2: 500, y2: 300 }),
+      JSON.stringify({
+        thought: "采第2屏评论（含重叠C3）",
+        action: "collect",
+        collected: { comments: ["C3: 求开源地址", "C4: 支持Mac吗", "C5: 已三连"] },
+      }),
+      JSON.stringify({ thought: "继续滑到底部", action: "swipe", x: 500, y: 800, x2: 500, y2: 300 }),
+      JSON.stringify({
+        thought: "画面未变到底，补采最后一条并准备结束",
+        action: "collect",
+        collected: { comments: ["C5: 已三连", "C6: 感谢分享"] },
+      }),
+      JSON.stringify({ thought: "完成", action: "finish", reason: "done" }),
+    ];
+    let idx = 0;
+    (
+      runner as unknown as {
+        client: { chat: { completions: { create: (body: Record<string, unknown>) => Promise<unknown> } } };
+      }
+    ).client = {
+      chat: {
+        completions: {
+          create: async (body: Record<string, unknown>) => {
+            const messages = body.messages as Array<{ content: unknown }>;
+            const userMsg = messages[1]?.content as Array<{ type: string; text?: string }>;
+            prompts.push(userMsg.find((p) => p.type === "text")?.text ?? "");
+            const content = replies[idx++] ?? replies[replies.length - 1]!;
+            return { choices: [{ message: { content } }] };
+          },
+        },
+      },
+    };
+
+    await runner.run();
+
+    // After 1st comment batch: prompt[3] shows 3 comments & previews
+    expect(prompts[3]).toContain("comments：已采 3 条 / 页面总数 6");
+    expect(prompts[3]).toContain("最近已采：「C1: 很实用」；「C2: 无线调试真香」；「C3: 求开源地址」");
+    // After 2nd comment batch: prompt[5] shows deduplicated 5 comments
+    expect(prompts[5]).toContain("comments：已采 5 条 / 页面总数 6");
+    expect(prompts[5]).toContain("最近已采：「C3: 求开源地址」；「C4: 支持Mac吗」；「C5: 已三连」");
+    // Step 6 swipe got identical png5 -> prompt[6] warns screen unchanged
+    expect(prompts[6]).toContain("→ 画面几乎无变化（若为滑屏可能已到底部");
+    // Final DB row has all 6 unique comments in exact order
+    const rows = db.listCollectedPosts({ runId });
+    expect(rows.length).toBe(1);
+    expect(JSON.parse(rows[0]?.comments_json ?? "[]")).toEqual([
+      "C1: 很实用",
+      "C2: 无线调试真香",
+      "C3: 求开源地址",
+      "C4: 支持Mac吗",
+      "C5: 已三连",
+      "C6: 感谢分享",
+    ]);
+    db.db.close();
+  });
+
+  test("Custom-schema subset re-collect on same page is deduplicated instead of creating a duplicate row", async () => {
+    const png1 = await makePng(30, 60, 90);
+    const png2 = await makePng(90, 120, 150);
+    let frameIdx = 0;
+    const fakeAdb = {
+      getScreenSize: async () => ({ width: 1080, height: 2400 }),
+      getCurrentApp: async () => "com.android.settings",
+      dumpUiHierarchyXml: async () => "",
+    } as unknown as ADBController;
+
+    const db = new AppDatabase(":memory:");
+    const runId = db.createTaskRun({
+      serial: "dev-subset-dedup",
+      task: "采集设备信息",
+      model: "qwen-vl-max",
+      base_url: "http://127.0.0.1:1/v1",
+      loop_mode: "once",
+      target_rounds: 1,
+    });
+    const events: string[] = [];
+    const runner = new PhoneAgentRunner(
+      fakeAdb,
+      "dev-subset-dedup",
+      "采集设备信息",
+      "sk-test",
+      "http://127.0.0.1:1/v1",
+      "qwen-vl-max",
+      { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.05 },
+      (ev) => {
+        if (ev.message) events.push(ev.message);
+      },
+      undefined,
+      undefined,
+      async () => ({ bytes: frameIdx++ % 2 === 0 ? png1 : png2, source: "scrcpy" }),
+      false,
+      {
+        collectFieldSpecs: [
+          { key: "device_model", label: "设备型号" },
+          { key: "android_version", label: "系统版本" },
+          { key: "device_name", label: "设备名称" },
+        ],
+        onCollect: (payload, meta) => {
+          db.upsertCollectedPost({
+            run_id: runId,
+            serial: "dev-subset-dedup",
+            payload,
+            previousPayload: meta.previousPayload,
+          });
+        },
+      },
+    );
+    const replies = [
+      JSON.stringify({
+        thought: "采集全部设备信息",
+        action: "collect",
+        collected: { device_model: "Find X8", android_version: "16.0.10", device_name: "OPPO Find X8" },
+      }),
+      JSON.stringify({
+        thought: "重复采集其中一个字段",
+        action: "collect",
+        collected: { device_name: "OPPO Find X8" },
+      }),
+      JSON.stringify({ thought: "完成", action: "finish", reason: "done" }),
+    ];
+    let idx = 0;
+    (
+      runner as unknown as {
+        client: { chat: { completions: { create: () => Promise<unknown> } } };
+      }
+    ).client = {
+      chat: {
+        completions: {
+          create: async () => ({ choices: [{ message: { content: replies[idx++] ?? replies[2]! } }] }),
+        },
+      },
+    };
+
+    await runner.run();
+    expect(db.listCollectedPosts({ runId }).length).toBe(1);
+    expect(events.some((m) => m.includes("已跳过重复采集"))).toBe(true);
+    db.db.close();
+  });
+
+  test("parseLaunchAppTarget preserves package names ending in 2, and custom entity keys (shop) dedup & merge richer fields", async () => {
+    const { parseLaunchAppTarget } = await import("../src/adb/controller");
+    expect(parseLaunchAppTarget("com.coloros.weather2")).toEqual({
+      query: "com.coloros.weather2",
+      preferMultiApp: false,
+      userId: undefined,
+    });
+    expect(parseLaunchAppTarget("小红书2")).toEqual({
+      query: "小红书",
+      preferMultiApp: true,
+      userId: undefined,
+    });
+
+    const db = new AppDatabase(":memory:");
+    const runId = db.createTaskRun({
+      serial: "dev-shop-dedup",
+      task: "高德门店采集",
+      model: "qwen-vl-max",
+      base_url: "http://127.0.0.1:1/v1",
+      loop_mode: "once",
+      target_rounds: 1,
+    });
+    const first = { shop: "幸运咖(梁宝寺店)", rating: "3.9", hours: "明日08:20-22:50", app_package: "com.autonavi.minimap" };
+    const second = { shop: "幸运咖(梁宝寺店)", rating: "3.9", hours: "休息中·明日08:20-22:50", app_package: "com.autonavi.minimap" };
+    const { merged, changed } = mergeCollectedPayloads(first, second);
+    expect(changed).toBe(true);
+    expect(merged.hours).toBe("休息中·明日08:20-22:50");
+    db.upsertCollectedPost({ run_id: runId, serial: "dev-shop-dedup", payload: first });
+    db.upsertCollectedPost({ run_id: runId, serial: "dev-shop-dedup", payload: merged, previousPayload: first });
+    const rows = db.listCollectedPosts({ runId });
+    expect(rows.length).toBe(1);
+    expect(JSON.parse(rows[0]!.raw_json).hours).toBe("休息中·明日08:20-22:50");
+    db.db.close();
+  });
+
+  test("normalizeCollectedPayload formats object-shaped comments cleanly and resolveAppPackageAlias covers FlClash/flomo/YouTube/X", async () => {
+    const { resolveAppPackageAlias } = await import("../src/adb/controller");
+    expect(resolveAppPackageAlias("FlClash")).toBe("com.follow.clash");
+    expect(resolveAppPackageAlias("flomo")).toBe("com.flomo.app");
+    expect(resolveAppPackageAlias("YouTube")).toBe("com.google.android.youtube");
+    expect(resolveAppPackageAlias("X")).toBe("com.twitter.android");
+
+    const normalized = normalizeCollectedPayload({
+      title: "秋天的诗",
+      author: "摄影师莉莉刘",
+      comments: [
+        { author: "小凯997", content: "享受生活", likes: "0" },
+        { author: "路人甲", content: "拍得真好", likes: "12" },
+      ],
+    });
+    expect(normalized?.comments).toEqual(["小凯997：享受生活", "路人甲：拍得真好（赞12）"]);
+  });
+});
+
+describe("usage stats", () => {
+  test("addUsage accumulates per day/serial", async () => {
+    const { AppDatabase } = await import("../src/db");
+    const db = new AppDatabase(":memory:");
+    db.addUsage("a", { ws_bytes: 1000, stream_secs: 1 });
+    db.addUsage("a", { ws_bytes: 500, stream_secs: 1 });
+    db.addUsage("a", { llm_calls: 1, ok: false, req_bytes: 10, resp_bytes: 0 });
+    db.addUsage("b", { llm_calls: 1, ok: true, prompt_tokens: 5, completion_tokens: 2 });
+    const s = db.getUsageStats(7);
+    expect(s.total.ws_bytes).toBe(1500);
+    expect(s.total.llm_calls).toBe(2);
+    expect(s.total.llm_errors).toBe(1);
+    expect(s.total.prompt_tokens).toBe(5);
+    expect(s.by_device.length).toBe(2);
+    expect(s.daily.length).toBe(1);
+  });
+
+  test("getRunStats aggregates run outcomes", async () => {
+    const { AppDatabase } = await import("../src/db");
+    const db = new AppDatabase(":memory:");
+    const now = new Date().toISOString();
+    const later = new Date(Date.now() + 10_000).toISOString();
+    const ins = (serial: string, status: string, steps: number, ended: string | null) =>
+      (db as any).db
+        .query(
+          "INSERT INTO task_runs (serial, task, model, status, total_steps, started_at, ended_at) VALUES (?, 't', 'm', ?, ?, ?, ?)",
+        )
+        .run(serial, status, steps, now, ended);
+    ins("a", "finished", 4, later);
+    ins("a", "interrupted", 2, later);
+    ins("b", "running", 0, null);
+    const r = db.getRunStats(7);
+    expect(r.total.runs).toBe(3);
+    expect(r.total.finished).toBe(1);
+    expect(r.total.interrupted).toBe(1);
+    expect(r.total.running).toBe(1);
+    expect(r.total.timed_runs).toBe(2);
+    expect(Math.round(r.total.duration_sec)).toBe(20);
+    expect(r.by_device[0]!.key).toBe("a");
+    expect(r.daily.length).toBe(1);
+  });
+});
+
+describe("execution intelligence and loop safeguards", () => {
+  test("SafetyMonitor detects 2-step and 3-step ping-pong loops", () => {
+    const mon2 = new SafetyMonitor({ ...DEFAULT_SAFETY_CONFIG, maxRepeatActions: 4 });
+    expect(mon2.recordAction("tap:1:::")).toBeNull();
+    expect(mon2.recordAction("back::::")).toBeNull();
+    expect(mon2.recordAction("tap:1:::")).toBeNull();
+    expect(mon2.recordAction("back::::")).toBeNull();
+    expect(mon2.recordAction("tap:1:::")).toBeNull();
+    const msg2 = mon2.recordAction("back::::");
+    expect(msg2).not.toBeNull();
+    expect(msg2).toContain("往返死循环");
+
+    const mon3 = new SafetyMonitor({ ...DEFAULT_SAFETY_CONFIG, maxRepeatActions: 4 });
+    expect(mon3.recordAction("tap:1:::")).toBeNull();
+    expect(mon3.recordAction("tap:2:::")).toBeNull();
+    expect(mon3.recordAction("back::::")).toBeNull();
+    expect(mon3.recordAction("tap:1:::")).toBeNull();
+    expect(mon3.recordAction("tap:2:::")).toBeNull();
+    const msg3 = mon3.recordAction("back::::");
+    expect(msg3).not.toBeNull();
+    expect(msg3).toContain("往返死循环");
+  });
+
+  test("PhoneAgentRunner records failed action errors, persists workingMemory, appends outcomes, and supports type focus+submit", async () => {
+    const pngA = await sharp({
+      create: { width: 100, height: 200, channels: 3, background: { r: 20, g: 40, b: 60 } },
+    })
+      .png()
+      .toBuffer();
+    const pngB = await sharp({
+      create: { width: 100, height: 200, channels: 3, background: { r: 200, g: 210, b: 220 } },
+    })
+      .png()
+      .toBuffer();
+
+    let frameIdx = 0;
+    const tapped: Array<{ x: number; y: number }> = [];
+    const typed: Array<{ text: string; clear?: boolean }> = [];
+    const keys: string[] = [];
+
+    const fakeAdb = {
+      getScreenSize: async () => ({ width: 1080, height: 2400 }),
+      getCurrentApp: async () => "com.xingin.xhs",
+      dumpUiHierarchyXml: async () =>
+        '<hierarchy rotation="0"><node index="0" text="搜索" class="android.widget.EditText" clickable="true" focusable="true" bounds="[100,100][900,200]" /></hierarchy>',
+      tap: async (_serial: string, x: number, y: number) => {
+        tapped.push({ x, y });
+      },
+      inputText: async (_serial: string, text: string, opts?: { clear?: boolean }) => {
+        typed.push({ text, clear: opts?.clear });
+      },
+      keyevent: async (_serial: string, key: string) => {
+        keys.push(key);
+      },
+      launchApp: async () => {
+        throw new Error("未找到应用 UnknownApp");
+      },
+    } as unknown as ADBController;
+
+    const prompts: string[] = [];
+    const runner = new PhoneAgentRunner(
+      fakeAdb,
+      "dev-intel",
+      "搜索关键词并完成",
+      "sk-test",
+      "http://127.0.0.1:1/v1",
+      "qwen-vl-max",
+      { ...DEFAULT_SAFETY_CONFIG, maxConsecutiveErrors: 3, stepDelaySec: 0.05 },
+      () => {},
+      undefined,
+      undefined,
+      async () => ({ bytes: frameIdx++ < 2 ? pngA : pngB, source: "scrcpy" }),
+      true,
+    );
+
+    const replies = [
+      JSON.stringify({
+        thought: "先尝试拉起 UnknownApp",
+        action: "launch_app",
+        app: "UnknownApp",
+        memory: "已完成准备，正在打开目标应用",
+      }),
+      JSON.stringify({
+        thought: "拉起失败，直接在当前页搜索",
+        action: "type",
+        element_id: 1,
+        text: "旅行攻略",
+        clear: true,
+        submit: true,
+        memory: "已提交关键词：旅行攻略",
+      }),
+      JSON.stringify({
+        thought: "搜索完成",
+        action: "finish",
+        reason: "done",
+      }),
+    ];
+    let idx = 0;
+    (
+      runner as unknown as {
+        client: { chat: { completions: { create: (body: Record<string, unknown>) => Promise<unknown> } } };
+      }
+    ).client = {
+      chat: {
+        completions: {
+          create: async (body: Record<string, unknown>) => {
+            const messages = body.messages as Array<{ content: unknown }>;
+            const userMsg = messages[1]?.content as Array<{ type: string; text?: string }>;
+            prompts.push(userMsg.find((p) => p.type === "text")?.text ?? "");
+            const content = replies[idx++] ?? replies[replies.length - 1]!;
+            return { choices: [{ message: { content } }] };
+          },
+        },
+      },
+    };
+
+    await runner.run();
+
+    // Step 1 failed -> error & workingMemory must appear in Step 2 prompt
+    expect(prompts[1]).toContain("[FAILED]: launch_app(UnknownApp) -> 未找到应用 UnknownApp");
+    expect(prompts[1]).toContain("【任务进度备忘】已完成准备，正在打开目标应用");
+
+    // Step 2 used type with element_id focus + submit -> tap, inputText, KEYCODE_ENTER all ran
+    expect(tapped).toEqual([{ x: 500, y: 150 }]);
+    expect(typed).toEqual([{ text: "旅行攻略", clear: true }]);
+    expect(keys).toEqual(["KEYCODE_ENTER"]);
+
+    // Step 3 prompt should carry updated workingMemory and outcome tag on Step 2 history
+    expect(prompts[2]).toContain("【任务进度备忘】已提交关键词：旅行攻略");
+    expect(prompts[2]).toContain("[结果: 画面已变化]");
+  });
+
+  test("ADBController.inputText routes multiline ASCII text via ADB_INPUT_B64", async () => {
+    const { ADBController } = await import("../src/adb/controller");
+    const ctrl = new ADBController();
+    const calls: string[][] = [];
+    (ctrl as unknown as { runText: (args: string[], serial?: string) => Promise<string> }).runText = async (args) => {
+      calls.push(args);
+      const joined = args.join(" ");
+      if (joined.includes("ime list")) return "com.android.adbkeyboard/.AdbIME\n";
+      if (joined.includes("default_input_method")) return "com.android.adbkeyboard/.AdbIME\n";
+      if (joined.includes("dumpsys package com.android.adbkeyboard")) return "packageName=com.android.adbkeyboard\n";
+      if (joined.includes("mCurrentInputMethodId") || joined.includes("---RCV---")) {
+        return "mCurrentInputMethodId=com.android.adbkeyboard/.AdbIME\n---RCV---\ncom.android.adbkeyboard/.AdbInputMethodReceiver\n";
+      }
+      return "";
+    };
+
+    await ctrl.inputText("dev-ml", "line1\nline2");
+    expect(calls.some((c) => c.includes("ADB_INPUT_B64"))).toBe(true);
+    expect(calls.some((c) => c.includes("input") && c.includes("text"))).toBe(false);
+  });
+
+  test("computeSwipeDurationMs scales with screen-relative travel and extractCollectedFromUiNodes extracts lossless content", () => {
+    const shortDur = computeSwipeDurationMs({ x: 540, y: 1800 }, { x: 540, y: 1200 }, 1080, 2400);
+    const tallDur = computeSwipeDurationMs({ x: 540, y: 2040 }, { x: 540, y: 360 }, 1080, 2400);
+    expect(shortDur).toBeGreaterThanOrEqual(450);
+    expect(tallDur).toBeGreaterThan(shortDur);
+    expect(tallDur).toBeLessThanOrEqual(820);
+    expect(computeSwipeDurationMs({ x: 540, y: 1800 }, { x: 540, y: 600 }, 1080, 2400, 280)).toBe(280);
+
+    const nodes = parseUiHierarchyXml(
+      `<hierarchy rotation="0">
+        <node index="0" text="2026-05-31 23:07&#10;#头脑风暴 第一行&#10;第二行" class="android.widget.TextView" clickable="true" bounds="[40,200][1000,500]" />
+        <node index="1" text="#日常 简单记一下" class="android.widget.TextView" clickable="true" bounds="[40,520][1000,720]" />
+        <node index="2" text="2026-05-31 22:31" class="android.widget.TextView" clickable="false" bounds="[40,740][400,790]" />
+        <node index="3" text="#灵感 单独日期节点配对正文" class="android.widget.TextView" clickable="true" bounds="[40,800][1000,950]" />
+      </hierarchy>`,
+      1080,
+      2400,
+    );
+    const items = extractCollectedFromUiNodes([1, 2, 1, 3, 4], nodes, { keyword: "flomo" });
+    expect(items.length).toBe(3);
+    expect(items[0]).toMatchObject({
+      keyword: "flomo",
+      publish_info: "2026-05-31 23:07",
+      content: "#头脑风暴 第一行\n第二行",
+      tags: ["#头脑风暴"],
+    });
+    expect(items[1]).toMatchObject({
+      keyword: "flomo",
+      content: "#日常 简单记一下",
+      tags: ["#日常"],
+    });
+    expect(items[2]).toMatchObject({
+      keyword: "flomo",
+      publish_info: "2026-05-31 22:31",
+      content: "#灵感 单独日期节点配对正文",
+      tags: ["#灵感"],
+    });
+  });
+
+  test("UI preferences & model API key persist in SQLite across restarts via /api/preferences", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "phone-adb-prefs-test-"));
+    const dbPath = join(dir, "prefs.db");
+
+    try {
+      const db1 = new AppDatabase(dbPath);
+      const app1 = createApp(db1);
+
+      const initRes = await app1.handle(new Request("http://localhost/api/preferences"));
+      expect(initRes.status).toBe(200);
+      expect(await initRes.json()).toEqual({ preferences: null });
+
+      const payload = {
+        provider: "qwen",
+        model: "qwen-vl-max",
+        baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        apiKey: "sk-persisted-secret-12345",
+      };
+      const putRes = await app1.handle(
+        new Request("http://localhost/api/preferences", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ preferences: payload }),
+        }),
+      );
+      expect(putRes.status).toBe(200);
+      expect(await putRes.json()).toEqual({ ok: true, preferences: payload });
+      db1.db.close();
+
+      // 模拟服务重启：使用同一数据库路径重新初始化 AppDatabase 与应用
+      const db2 = new AppDatabase(dbPath);
+      const app2 = createApp(db2);
+      const afterRestartRes = await app2.handle(new Request("http://localhost/api/preferences"));
+      expect(afterRestartRes.status).toBe(200);
+      expect(await afterRestartRes.json()).toEqual({ preferences: payload });
+      db2.db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("DashScope reasoning adapter, dynamic system prompt, and VLM param fallback work cleanly", async () => {
+    expect(isDashScopeEndpoint("https://dashscope.aliyuncs.com/compatible-mode/v1")).toBe(true);
+    expect(isDashScopeEndpoint("https://dashscope-intl.aliyuncs.com/compatible-mode/v1")).toBe(true);
+    expect(isDashScopeEndpoint("https://api.openai.com/v1")).toBe(false);
+
+    expect(buildReasoningRequestParams("https://dashscope.aliyuncs.com/compatible-mode/v1", "none")).toEqual({
+      enable_thinking: false,
+    });
+    expect(buildReasoningRequestParams("https://dashscope.aliyuncs.com/compatible-mode/v1", "low")).toEqual({
+      enable_thinking: true,
+      thinking_budget: 512,
+    });
+    expect(buildReasoningRequestParams("https://api.openai.com/v1", "low")).toEqual({
+      reasoning_effort: "low",
+    });
+
+    const singlePrompt = buildSystemPrompt(true, false);
+    expect(singlePrompt).not.toContain("abort_loop");
+    const loopPrompt = buildSystemPrompt(true, true);
+    expect(loopPrompt).toContain("abort_loop");
+    const pureVisionPrompt = buildSystemPrompt(false, false);
+    expect(pureVisionPrompt).toContain("纯视觉极速模式");
+    expect(pureVisionPrompt).not.toContain("abort_loop");
+
+    // Verify askVlm falls back smoothly if endpoint rejects response_format and enable_thinking without burning retry budget.
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const runner = new PhoneAgentRunner(
+      {
+        getScreenSize: async () => ({ width: 1080, height: 1920 }),
+        getCurrentApp: async () => "com.android.settings/.Settings",
+        dumpUiHierarchyXml: async () => "",
+        screenshotBytes: async () => await sharp({ create: { width: 100, height: 200, channels: 3, background: "#000" } }).png().toBuffer(),
+        tap: async () => {},
+      } as unknown as ADBController,
+      "192.168.1.50:5555",
+      "打开设置",
+      "sk-test",
+      "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "qwen3-vl-plus",
+      { maxSteps: 2, maxDurationSec: 30, maxSameScreen: 0, maxRepeatActions: 0, maxConsecutiveErrors: 2, stepDelaySec: 0.2, confirmSensitiveActions: false },
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      false,
+      { reasoningEffort: "none" },
+    );
+
+    const fakeClient = {
+      chat: {
+        completions: {
+          create: async (body: Record<string, unknown>) => {
+            seenBodies.push({ ...body });
+            if ("response_format" in body) {
+              throw new Error("400 Invalid parameter: response_format is not supported for this model");
+            }
+            if ("enable_thinking" in body) {
+              throw new Error("400 Unknown field: enable_thinking");
+            }
+            return {
+              choices: [{ message: { content: JSON.stringify({ action: "finish", reason: "done" }) } }],
+              usage: { prompt_tokens: 10, completion_tokens: 5 },
+            };
+          },
+        },
+      },
+    };
+    (runner as unknown as { client: typeof fakeClient }).client = fakeClient;
+    await runner.run();
+
+    expect(seenBodies.length).toBe(3);
+    expect(seenBodies[0]).toMatchObject({ response_format: { type: "json_object" }, enable_thinking: false });
+    expect(seenBodies[1]).not.toHaveProperty("response_format");
+    expect(seenBodies[1]).toMatchObject({ enable_thinking: false });
+    expect(seenBodies[2]).not.toHaveProperty("response_format");
+    expect(seenBodies[2]).not.toHaveProperty("enable_thinking");
+  });
+
+  test("getCollectedDedupKey deduplicates custom schema fields and avoids false collisions on short enums", () => {
+    const k1 = getCollectedDedupKey({ app_package: "com.shop", product_title: "降噪耳机 Pro", price: "999" });
+    const k2 = getCollectedDedupKey({ app_package: "com.shop", product_title: "降噪耳机 Pro", price: "999", stock: "有货" });
+    expect(k1).toBe(k2);
+    expect(k1).toContain("custom:com.shop|product_title=");
+
+    const q1 = getCollectedDedupKey({ app_package: "com.qa", question: "如何降低无线 ADB 延迟？" });
+    const q2 = getCollectedDedupKey({ app_package: "com.qa", question: "如何降低无线 ADB 延迟？", answer: "用 5GHz Wi-Fi" });
+    expect(q1).toBe(q2);
+
+    // Short non-semantic fields without descriptive text should not collide across distinct records
+    const e1 = getCollectedDedupKey({ app_package: "com.app", status: "ok", tag: "a" });
+    const e2 = getCollectedDedupKey({ app_package: "com.app", status: "ok", tag: "b" });
+    expect(e1).not.toBe(e2);
   });
 });

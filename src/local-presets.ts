@@ -98,7 +98,7 @@ const NON_VISION_ID_RE =
   /(^|[/:_-])(embed|embedding|embeddings|bge|rerank|reranker|whisper|tts|asr|moderation|dall-e|sora|flux|stable-diffusion|sdxl)($|[/:_.-])/i;
 
 const VISION_NAME_RE =
-  /(^|[/:_.-])(vl|vision|4v|4\.5v|4\.6v|mllama|llava|minicpm-v|minicpm-o|internvl|pixtral|molmo|cogvlm|autoglm|ui-tars|uitars|qvq|omni|multimodal|gpt-4o|gpt-4-turbo|gpt-4\.1|gpt-5|gpt-6|o1|o3|o4|claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku|gemini|gemma-3|gemma3|llama-4|llama4|deepseek-v4|mimo-v2|hy4|qwen4|qwen2\.5vl|qwen3vl)($|[/:_.-])|(?:^|[/:_-])(qwen\d*(?:\.\d+)?-?vl|glm-4v|glm-4\.5v|glm-4\.6v|deepseek-vl|kimi-vl|yi-vl|step-1[vo])/i;
+  /(^|[/:_.-])(vl|vision|4v|4\.5v|4\.6v|mllama|llava|minicpm-v|minicpm-o|internvl|pixtral|molmo|cogvlm|autoglm|ui-tars|uitars|qvq|omni|multimodal|gpt-4o|gpt-4-turbo|gpt-4\.1|gpt-5|gpt-6|o1|o3|o4|claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku|gemini|gemma-3|gemma3|llama-4|llama4|deepseek-v4|mimo-v2|hy4|qwen4|qwen2\.5vl|qwen3vl)($|[/:_.-])|(?:^|[/:_-])(qwen\d*(?:\.\d+)?-?vl|qwen(?:3\.[5-9]|[4-9])(?:\.\d+)?-(?:flash|plus|max)|glm-4v|glm-4\.5v|glm-4\.6v|deepseek-vl|kimi-vl|yi-vl|step-1[vo])/i;
 
 const OLLAMA_VISION_FAMILIES = new Set([
   "clip",
@@ -229,7 +229,7 @@ function scoreModelForPhoneAgent(opt: DiscoveredModelOption, rawState?: string):
   if (idLower.startsWith("group/")) score -= 80;
   if (/(autoglm|ui-tars|uitars)/i.test(idLower)) score += 200;
   if (/(flash|mini|lite|turbo|fast|preview-f)/i.test(idLower)) score += 90;
-  if (/qwen.*vl/i.test(idLower)) score += 60;
+  if (/qwen.*vl|qwen(?:3\.[5-9]|[4-9])/i.test(idLower)) score += 60;
   if (/deepseek-v4/i.test(idLower)) score += 70;
   if (opt.reasoning === false) score += 45;
   if (opt.free) score += 20;

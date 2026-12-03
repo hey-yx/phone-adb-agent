@@ -180,3 +180,48 @@
   border-radius: 4px;
   vertical-align: middle;
 }
+
+.VPDoc.has-aside .content-container {
+  max-width: 780px;
+}
+
+.vp-doc .vp-table-wrap {
+  width: 100%;
+  margin: 20px 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.vp-doc .vp-table-wrap table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  table-layout: auto;
+}
+
+.vp-doc .vp-table-wrap th,
+.vp-doc .vp-table-wrap td {
+  padding: 10px 12px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+
+.vp-doc .vp-table-wrap th {
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.vp-doc .vp-table-wrap td code {
+  word-break: break-word;
+  font-size: 12.5px;
+}
+
+@media (max-width: 768px) {
+  .vp-doc .vp-table-wrap th,
+  .vp-doc .vp-table-wrap td {
+    padding: 8px 10px;
+  }
+}

@@ -230,6 +230,21 @@ export function createApp(db: AppDatabase, adb = new ADBController()) {
           process.env.ZHIPUAI_API_KEY,
       ),
     }))
+    .get("/api/preferences", () => ({
+      preferences: db.getUiPreferences(),
+    }))
+    .put(
+      "/api/preferences",
+      ({ body }) => ({
+        ok: true,
+        preferences: db.saveUiPreferences(body.preferences),
+      }),
+      {
+        body: t.Object({
+          preferences: t.Record(t.String(), t.Unknown()),
+        }),
+      },
+    )
     .use(createDeviceRoutes(adb, db, scrcpy, agentManager))
     .use(createAgentRoutes(agentManager))
     .use(createHistoryRoutes(db))

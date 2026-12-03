@@ -1,0 +1,546 @@
+{
+  "collection_templates": [
+    {
+      "name": "测试：设备基础信息采集模板",
+      "description": "用于系统设置冒烟测试，采集设备型号、系统版本等基础字段。",
+      "fields": [
+        {
+          "key": "device_model",
+          "label": "设备型号"
+        },
+        {
+          "key": "android_version",
+          "label": "系统版本"
+        },
+        {
+          "key": "device_name",
+          "label": "设备名称"
+        }
+      ]
+    },
+    {
+      "name": "测试：设置项列表采集模板",
+      "description": "用于验证单屏对象数组批量 collect（[{...}, {...}]）。",
+      "fields": [
+        {
+          "key": "item_name",
+          "label": "设置项名称"
+        },
+        {
+          "key": "summary",
+          "label": "副标题说明"
+        }
+      ]
+    },
+    {
+      "name": "测试：小红书图文+评论采集模板",
+      "description": "用于验证小红书分屏增量采集与多屏评论记忆。",
+      "fields": [
+        {
+          "key": "keyword",
+          "label": "关键词"
+        },
+        {
+          "key": "title",
+          "label": "标题"
+        },
+        {
+          "key": "author",
+          "label": "作者昵称"
+        },
+        {
+          "key": "content",
+          "label": "正文内容"
+        },
+        {
+          "key": "comments",
+          "label": "评论列表"
+        },
+        {
+          "key": "tags",
+          "label": "话题标签"
+        },
+        {
+          "key": "likes",
+          "label": "点赞数"
+        },
+        {
+          "key": "collects",
+          "label": "收藏数"
+        },
+        {
+          "key": "comments_count",
+          "label": "评论数"
+        },
+        {
+          "key": "publish_info",
+          "label": "发布时间"
+        },
+        {
+          "key": "region",
+          "label": "地区"
+        }
+      ]
+    },
+    {
+      "name": "测试：短视频+评论区记忆采集模板",
+      "description": "适用于 B站 / 抖音 / YouTube 单条视频基础信息与多屏评论增量采集。",
+      "fields": [
+        {
+          "key": "keyword",
+          "label": "搜索词"
+        },
+        {
+          "key": "title",
+          "label": "视频标题"
+        },
+        {
+          "key": "author",
+          "label": "作者/UP主"
+        },
+        {
+          "key": "likes",
+          "label": "点赞数"
+        },
+        {
+          "key": "comments_count",
+          "label": "评论数"
+        },
+        {
+          "key": "comments",
+          "label": "评论列表"
+        }
+      ]
+    },
+    {
+      "name": "测试：闲鱼商品+留言采集模板",
+      "description": "适用于闲鱼商品详情与多屏留言区增量采集。",
+      "fields": [
+        {
+          "key": "keyword",
+          "label": "搜索词"
+        },
+        {
+          "key": "title",
+          "label": "商品标题"
+        },
+        {
+          "key": "price",
+          "label": "价格"
+        },
+        {
+          "key": "author",
+          "label": "卖家昵称"
+        },
+        {
+          "key": "content",
+          "label": "商品描述"
+        },
+        {
+          "key": "comments",
+          "label": "留言列表"
+        }
+      ]
+    },
+    {
+      "name": "测试：商品比价列表采集模板",
+      "description": "适用于淘宝 / 拼多多搜索结果页批量比价采集。",
+      "fields": [
+        {
+          "key": "keyword",
+          "label": "搜索词"
+        },
+        {
+          "key": "title",
+          "label": "商品标题"
+        },
+        {
+          "key": "price",
+          "label": "价格"
+        },
+        {
+          "key": "shop",
+          "label": "店铺名称"
+        },
+        {
+          "key": "sales",
+          "label": "销量/付款人数"
+        }
+      ]
+    },
+    {
+      "name": "测试：高德门店信息采集模板",
+      "description": "适用于高德地图 / 美团 POI 门店详情采集。",
+      "fields": [
+        {
+          "key": "keyword",
+          "label": "搜索词"
+        },
+        {
+          "key": "shop",
+          "label": "门店名称"
+        },
+        {
+          "key": "rating",
+          "label": "评分"
+        },
+        {
+          "key": "address",
+          "label": "地址"
+        },
+        {
+          "key": "hours",
+          "label": "营业时间"
+        }
+      ]
+    },
+    {
+      "name": "测试：天气预报采集模板",
+      "description": "适用于 ColorOS 天气跨屏预报采集。",
+      "fields": [
+        {
+          "key": "city",
+          "label": "城市"
+        },
+        {
+          "key": "current_temp",
+          "label": "当前温度"
+        },
+        {
+          "key": "weather",
+          "label": "天气状况"
+        },
+        {
+          "key": "forecast",
+          "label": "未来预报列表"
+        }
+      ]
+    },
+    {
+      "name": "测试：美团商家评价记忆采集模板",
+      "description": "适用于美团门店基础信息与多屏用户评价增量采集。",
+      "fields": [
+        {
+          "key": "keyword",
+          "label": "搜索词"
+        },
+        {
+          "key": "shop",
+          "label": "商家名称"
+        },
+        {
+          "key": "rating",
+          "label": "评分"
+        },
+        {
+          "key": "avg_price",
+          "label": "人均价格"
+        },
+        {
+          "key": "comments_count",
+          "label": "评价总数"
+        },
+        {
+          "key": "comments",
+          "label": "用户评价列表"
+        }
+      ]
+    },
+    {
+      "name": "测试：社区帖子+评论记忆采集模板",
+      "description": "适用于 OPPO 社区 / X(Twitter) 等帖子正文与评论区增量采集。",
+      "fields": [
+        {
+          "key": "title",
+          "label": "标题/首句"
+        },
+        {
+          "key": "author",
+          "label": "作者"
+        },
+        {
+          "key": "content",
+          "label": "正文内容"
+        },
+        {
+          "key": "likes",
+          "label": "点赞数"
+        },
+        {
+          "key": "comments_count",
+          "label": "评论数"
+        },
+        {
+          "key": "comments",
+          "label": "评论列表"
+        }
+      ]
+    },
+    {
+      "name": "测试：音乐热榜/歌单采集模板",
+      "description": "适用于 QQ音乐 / 汽水音乐等歌单或热歌榜跨屏批量采集。",
+      "fields": [
+        {
+          "key": "rank",
+          "label": "排名"
+        },
+        {
+          "key": "song_name",
+          "label": "歌曲名"
+        },
+        {
+          "key": "artist",
+          "label": "歌手"
+        },
+        {
+          "key": "album",
+          "label": "专辑/备注"
+        }
+      ]
+    },
+    {
+      "name": "测试：笔记/备忘录采集模板",
+      "description": "适用于 flomo / ColorOS 便签列表或单条内容采集。",
+      "fields": [
+        {
+          "key": "title",
+          "label": "标题"
+        },
+        {
+          "key": "content",
+          "label": "正文内容"
+        },
+        {
+          "key": "tags",
+          "label": "标签"
+        },
+        {
+          "key": "publish_info",
+          "label": "记录时间"
+        }
+      ]
+    }
+  ],
+  "saved_tasks": [
+    {
+      "name": "测试：打开设置采集设备信息（极简冒烟）",
+      "task": "打开系统设置（com.android.settings），进入「关于本机」：\n1. collect 记录 device_model、android_version、device_name\n2. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 12,
+      "collect_template_name": "测试：设备基础信息采集模板"
+    },
+    {
+      "name": "测试：系统设置列表批量采集（测试对象数组）",
+      "task": "打开系统设置（com.android.settings）首页：\n1. 一屏内用 collect 传入对象数组批量采集可见的 4~6 个设置项（item_name、summary）\n2. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 10,
+      "collect_template_name": "测试：设置项列表采集模板"
+    },
+    {
+      "name": "测试：纯视觉模式（无控件树）采集当前设置页",
+      "task": "当前已关闭控件树，仅凭截图坐标完成：\n1. 打开系统设置（com.android.settings），滚动点击「关于本机」\n2. collect 采集 device_model、android_version、device_name\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 16,
+      "use_ui_tree": false,
+      "collect_template_name": "测试：设备基础信息采集模板"
+    },
+    {
+      "name": "测试：小红书单帖全量评论记忆采（10~30条见底）",
+      "task": "打开小红书（com.xingin.xhs），搜「实习盖章」：\n1. 点进 1 篇总评论数在 10~30 条左右的笔记\n2. 顶部先 collect 一次基础字段（keyword、title、author、content、publish_info、region、tags、likes、collects、comments_count）\n3. 进评论区逐屏上滑，每滑 1 屏就 collect 当屏新评论（系统自动合并去重），直到滑到底部或画面不再变化\n4. back 后 home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 25,
+      "collect_template_name": "测试：小红书图文+评论采集模板"
+    },
+    {
+      "name": "测试：小红书 2 关键词各 1 篇（跨词计数记忆）",
+      "task": "打开小红书（com.xingin.xhs），依次搜「实习盖章」「毕业实习盖章」各采 1 篇（共 2 篇）：\n1. 每篇顶部先 collect 基础字段，进评论区滑 2 屏各 collect 一次评论\n2. 核对「各关键词已采篇数」确认 2 词各 1 篇后，home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 35,
+      "collect_template_name": "测试：小红书图文+评论采集模板"
+    },
+    {
+      "name": "测试：B站单视频+多屏评论记忆采集",
+      "task": "打开哔哩哔哩（tv.danmaku.bili），搜「ADB 调试」：\n1. 点进 1 个播放量适中的视频，顶部先 collect（keyword、title、author、likes、comments_count）\n2. 切到评论区连滑 3 屏，每滑 1 屏 collect 当屏新评论（自动合并去重）\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 25,
+      "collect_template_name": "测试：短视频+评论区记忆采集模板"
+    },
+    {
+      "name": "测试：抖音单视频+评论区 3 屏记忆采集",
+      "task": "打开抖音（com.ss.android.ugc.aweme），对当前视频或搜「机械键盘」点进 1 条视频：\n1. 先 collect 视频标题、作者、点赞数、评论数\n2. 打开评论区连滑 3 屏，每滑 1 屏 collect 当屏新评论（自动合并去重）\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 22,
+      "collect_template_name": "测试：短视频+评论区记忆采集模板"
+    },
+    {
+      "name": "测试：闲鱼商品详情+留言区记忆采集",
+      "task": "打开闲鱼（com.taobao.idlefish），搜「机械键盘」：\n1. 点进 1 个有留言的商品，先 collect（keyword、title、price、author、content）\n2. 下滑到留言区连滑 2 屏，每屏 collect 一次留言（自动合并去重）\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 22,
+      "collect_template_name": "测试：闲鱼商品+留言采集模板"
+    },
+    {
+      "name": "测试：淘宝搜索页一屏批量比价采集",
+      "task": "打开淘宝（com.taobao.taobao），搜「机械键盘」：\n1. 在搜索结果页一屏内用 collect 传入对象数组批量采集可见的 3~5 个商品（keyword、title、price、shop、sales）\n2. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 18,
+      "collect_template_name": "测试：商品比价列表采集模板"
+    },
+    {
+      "name": "测试：拼多多搜索页一屏批量比价采集",
+      "task": "打开拼多多（com.xunmeng.pinduoduo），搜「无线鼠标」：\n1. 在搜索结果页一屏内用 collect 传入对象数组批量采集可见的 3~5 个商品（keyword、title、price、shop、sales）\n2. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 18,
+      "collect_template_name": "测试：商品比价列表采集模板"
+    },
+    {
+      "name": "测试：高德地图门店详情采集",
+      "task": "打开高德地图（com.autonavi.minimap），搜「咖啡」：\n1. 点进第 1 家门店详情页，collect 记录 keyword、shop、rating、address、hours\n2. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 20,
+      "collect_template_name": "测试：高德门店信息采集模板"
+    },
+    {
+      "name": "测试：美团商家详情+用户评价记忆采集",
+      "task": "打开美团（com.sankuai.meituan），搜「火锅」：\n1. 点进第 1 家门店，先 collect（keyword、shop、rating、avg_price、comments_count）\n2. 进入评价区连滑 2 屏，每屏 collect 一次用户评价（自动合并去重）\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 24,
+      "collect_template_name": "测试：美团商家评价记忆采集模板"
+    },
+    {
+      "name": "测试：ColorOS 天气预报跨屏采集",
+      "task": "打开天气（com.coloros.weather2）：\n1. 顶部先 collect 当前 city、current_temp、weather\n2. 上滑一屏再 collect 补充未来几天的 forecast 列表\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 12,
+      "collect_template_name": "测试：天气预报采集模板"
+    },
+    {
+      "name": "测试：OPPO 社区单帖+评论 3 屏记忆采集",
+      "task": "打开 OPPO 社区（com.oppo.community），点进首页第 1 篇讨论帖：\n1. 顶部先 collect（title、author、content、likes、comments_count）\n2. 下滑到评论区连滑 3 屏，每屏 collect 一次评论（自动合并去重）\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 22,
+      "collect_template_name": "测试：社区帖子+评论记忆采集模板"
+    },
+    {
+      "name": "测试：开启 FlClash VPN 代理",
+      "task": "打开 FlClash（com.follow.clash）：\n1. 若主页开关未开启，点击底部/右下角启动按钮开启 VPN 代理（如弹出系统 VPN 授权弹窗则点击确定）\n2. 确认状态变为运行中后，home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 10
+    },
+    {
+      "name": "测试：YouTube 单视频+英文评论记忆采集",
+      "task": "前提：需已开启 FlClash（com.follow.clash）VPN；若尚未开启可先打开 FlClash 启动开关。\n打开 YouTube（com.google.android.youtube），搜「Android ADB」：\n1. 点进第 1 个视频，先 collect（keyword、title、author、likes、comments_count）\n2. 点开评论区连滑 2 屏，每屏 collect 一次评论（自动合并去重）\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 24,
+      "collect_template_name": "测试：短视频+评论区记忆采集模板"
+    },
+    {
+      "name": "测试：X(Twitter) 单条推文+回复记忆采集",
+      "task": "前提：需已开启 FlClash（com.follow.clash）VPN；若尚未开启可先打开 FlClash 启动开关。\n打开 X（com.twitter.android），在首页时间线点进 1 条带回复的推文：\n1. 顶部先 collect（title、author、content、likes、comments_count）\n2. 下滑回复区连滑 2 屏，每屏 collect 一次回复（自动合并去重）\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 20,
+      "collect_template_name": "测试：社区帖子+评论记忆采集模板"
+    },
+    {
+      "name": "测试：QQ音乐排行榜跨屏批量采集",
+      "task": "打开 QQ音乐（com.tencent.qqmusic），进入任意排行榜/热歌榜：\n1. 第一屏用 collect 对象数组批量采前几首（rank、song_name、artist、album）\n2. 上滑 1 屏再批量 collect 下一屏歌曲（避免重复）\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 18,
+      "collect_template_name": "测试：音乐热榜/歌单采集模板"
+    },
+    {
+      "name": "测试：flomo 浮墨笔记跨屏列表采集",
+      "task": "打开 flomo（com.flomo.app）：\n1. 在首页卡片列表用 collect 对象数组批量采集当前可见笔记（title、content、tags、publish_info）\n2. 上滑 1 屏再 collect 补充新出现的笔记\n3. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 15,
+      "collect_template_name": "测试：笔记/备忘录采集模板"
+    },
+    {
+      "name": "测试：flomo 全量笔记跨屏记忆采集（直到见底）",
+      "task": "打开 flomo（com.flomo.app），把所有笔记全部采集出来：\n1. 在首页列表逐屏上滑浏览，每屏用 collect 对象数组批量采集当前新出现的笔记（title、content、tags、publish_info，严格保留原文换行与 #标签）\n2. 对照「本轮已采集清单」，已采过的笔记不要重复采集；如果某条长笔记在底部被截断，上滑看全后再 collect\n3. 持续上滑并采集，直到「上一步结果」提示画面几乎无变化或出现底部结束标志（全部笔记见底）\n4. 确认见底后执行 home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 1.5,
+      "rotate_ip_every": 0,
+      "max_steps": 100,
+      "collect_template_name": "测试：笔记/备忘录采集模板"
+    },
+    {
+      "name": "测试：ColorOS 便签采集（原生备忘录）",
+      "task": "打开便签（com.coloros.note）：\n1. 点进第 1 条便签或直接在一屏内 collect 记录 title、content、publish_info\n2. home 回到桌面并 finish",
+      "loop_mode": "once",
+      "target_rounds": 1,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 12,
+      "collect_template_name": "测试：笔记/备忘录采集模板"
+    },
+    {
+      "name": "测试：循环 2 轮记忆隔离验证（抖音刷 1 条/轮）",
+      "task": "打开抖音（com.ss.android.ugc.aweme）：\n1. 上滑 1 次切换到新视频，collect 记录 title、author、likes\n2. 完成后直接 finish 结束本轮",
+      "loop_mode": "count",
+      "target_rounds": 2,
+      "round_delay_sec": 2,
+      "rotate_ip_every": 0,
+      "max_steps": 12,
+      "collect_template_name": "测试：短视频+评论区记忆采集模板"
+    }
+  ]
+}

@@ -5,7 +5,6 @@ import { DetailModal, type ModalState, type SavedTaskDraft } from "./components/
 import { DevicesPanel } from "./components/DevicesPanel";
 import { HardwareBay } from "./components/HardwareBay";
 import { HistoryPanel } from "./components/HistoryPanel";
-import { PersonasPanel } from "./components/PersonasPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellHeader } from "./components/ShellHeader";
 import { TemplatesPanel } from "./components/TemplatesPanel";
@@ -42,7 +41,7 @@ import type {
   ToastItem,
 } from "./types";
 
-const TAB_ORDER: TabId[] = ["console", "devices", "settings", "templates", "personas", "history"];
+const TAB_ORDER: TabId[] = ["console", "devices", "templates", "history", "settings"];
 const SELECTED_SERIAL_KEY = "phone-adb-agent.selectedSerial.v1";
 const WIRELESS_ADDR_KEY = "phone-adb-agent.wirelessAddr.v1";
 const PAIR_ADDR_KEY = "phone-adb-agent.pairAddr.v1";
@@ -155,7 +154,7 @@ export function App() {
 
   // Templates & History panel state
   const [templatesSubTab, setTemplatesSubTab] = useState<TemplatesSubTab>("tasks");
-  const [historySubTab, setHistorySubTab] = useState<HistorySubTab>("runs");
+  const [historySubTab, setHistorySubTab] = useState<HistorySubTab>("stats");
   const [historyAutoRefresh, setHistoryAutoRefresh] = useState(true);
   const [telemetrySerialFilter, setTelemetrySerialFilter] = useState("");
   const [historyRuns, setHistoryRuns] = useState<TaskRunRecord[]>([]);
@@ -386,11 +385,13 @@ export function App() {
         void scanMdns();
       } else if (tab === "templates") {
         void loadSavedTaskOptions();
+        void loadPersonasAndLibraries();
       } else if (tab === "history") {
         void loadHistoryData();
+        void loadCollectedData();
       }
     },
-    [refreshDevices, scanMdns, loadSavedTaskOptions, loadCollectedData, loadHistoryData],
+    [refreshDevices, scanMdns, loadSavedTaskOptions, loadPersonasAndLibraries, loadCollectedData, loadHistoryData],
   );
 
   const pollAgentState = useCallback(async () => {
@@ -820,8 +821,7 @@ export function App() {
         round_delay_sec: Number(prefs.roundDelay || 2),
         rotate_ip_every: Number(prefs.rotateIpEvery || 0),
         max_steps: prefs.maxSteps.trim() !== "" ? Math.min(1000, Math.max(1, Math.round(Number(prefs.maxSteps) || 150))) : null,
-        max_duration_sec:
-          prefs.maxDuration.trim() !== "" ? Math.min(86400, Math.max(0, Math.round(Number(prefs.maxDuration) || 0))) : null,
+        max_duration_sec: null,
         use_scrcpy: prefs.useScrcpy,
         use_ui_tree: prefs.useUiTree,
         persona_id: prefs.personaId ? Number(prefs.personaId) : null,
@@ -1047,10 +1047,14 @@ export function App() {
               setTemplatesSubTab("tasks");
               switchTab("templates");
             }}
-            onOpenCollected={() => {
-              setTemplatesSubTab("collected");
-              void loadCollectedData();
+            onManagePersonas={() => {
+              setTemplatesSubTab("personas");
               switchTab("templates");
+            }}
+            onOpenCollected={() => {
+              setHistorySubTab("collected");
+              void loadCollectedData();
+              switchTab("history");
             }}
             onClearLogs={() => setEvents([])}
             onSwitchTab={switchTab}
@@ -1066,15 +1070,29 @@ export function App() {
             onChangeSubTab={setTemplatesSubTab}
             savedTasks={savedTasks}
             collectTemplates={collectTemplates}
-            collectedPosts={collectedPosts}
-            fieldLabelMap={fieldLabelMap}
             avatarProviders={avatarProviders}
             nicknameStyles={nicknameStyles}
             personas={personas}
+            libraries={commentLibraries}
+            activePersonaId={prefs.personaId}
+            activeLibraryId={prefs.libraryId}
             apiKey={prefs.apiKey}
             baseUrl={prefs.baseUrl}
             model={prefs.model}
             onRefresh={loadSavedTaskOptions}
+            onRefreshPersonas={loadPersonasAndLibraries}
+            onApplyPersona={(p) => {
+              selectConsolePersona(String(p.id));
+              notify(`已选用人物风格「${p.name}」`, "success");
+            }}
+            onApplyLibrary={(lib) => {
+              setPrefs((prev) => ({
+                ...prev,
+                libraryId: String(lib.id),
+                commentMode: prev.commentMode === "ai_only" ? "hybrid" : prev.commentMode,
+              }));
+              notify(`已在控制台选用内容库「${lib.name}」`, "success");
+            }}
             onSwitchTab={switchTab}
             onCreateTaskTemplate={() =>
               setModal({
@@ -1102,23 +1120,6 @@ export function App() {
                 await loadSavedTaskOptions();
               } catch (err) {
                 notify(`删除失败: ${(err as Error).message}`, "error");
-              }
-            }}
-            onOpenCollectedDetail={(post) => setModal({ kind: "collected", post })}
-            onDeleteCollectedPost={async (id) => {
-              try {
-                await api(`/api/collected/${id}`, { method: "DELETE" });
-                await loadCollectedData();
-              } catch (err) {
-                notify(`删除采集记录失败: ${(err as Error).message}`, "error");
-              }
-            }}
-            onClearCollectedPosts={async () => {
-              try {
-                await api("/api/collected", { method: "DELETE" });
-                await loadCollectedData();
-              } catch (err) {
-                notify(`清空采集记录失败: ${(err as Error).message}`, "error");
               }
             }}
             onNotify={notify}
@@ -1163,36 +1164,14 @@ export function App() {
             onNotify={notify}
           />
 
-          <PersonasPanel
-            visible={activeTab === "personas"}
-            enterDir={tabEnterDir}
-            personas={personas}
-            libraries={commentLibraries}
-            activePersonaId={prefs.personaId}
-            activeLibraryId={prefs.libraryId}
-            onRefresh={loadPersonasAndLibraries}
-            onApplyPersona={(p) => {
-              selectConsolePersona(String(p.id));
-              notify(`已选用人物风格「${p.name}」`, "success");
-            }}
-            onApplyLibrary={(lib) => {
-              setPrefs((prev) => ({
-                ...prev,
-                libraryId: String(lib.id),
-                commentMode: prev.commentMode === "ai_only" ? "hybrid" : prev.commentMode,
-              }));
-              notify(`已在控制台选用内容库「${lib.name}」`, "success");
-            }}
-            onSwitchTab={switchTab}
-            onNotify={notify}
-          />
-
           <HistoryPanel
             visible={activeTab === "history"}
             enterDir={tabEnterDir}
             subTab={historySubTab}
             onChangeSubTab={setHistorySubTab}
             runs={historyRuns}
+            collectedPosts={collectedPosts}
+            fieldLabelMap={fieldLabelMap}
             deviceHistory={deviceHistory}
             ipLogs={ipLogs}
             telemetrySummary={telemetrySummary}
@@ -1206,6 +1185,7 @@ export function App() {
               void loadHistoryData({ telemetrySerial: serial });
             }}
             onRefreshHistory={loadHistoryData}
+            onRefreshCollected={loadCollectedData}
             onSwitchTab={switchTab}
             onReuseRun={reuseTaskRun}
             onDeleteTaskRun={async (id) => {
@@ -1215,6 +1195,23 @@ export function App() {
                 await loadHistoryData();
               } catch (err) {
                 notify(`删除记录失败: ${(err as Error).message}`, "error");
+              }
+            }}
+            onOpenCollectedDetail={(post) => setModal({ kind: "collected", post })}
+            onDeleteCollectedPost={async (id) => {
+              try {
+                await api(`/api/collected/${id}`, { method: "DELETE" });
+                await loadCollectedData();
+              } catch (err) {
+                notify(`删除采集记录失败: ${(err as Error).message}`, "error");
+              }
+            }}
+            onClearCollectedPosts={async () => {
+              try {
+                await api("/api/collected", { method: "DELETE" });
+                await loadCollectedData();
+              } catch (err) {
+                notify(`清空采集记录失败: ${(err as Error).message}`, "error");
               }
             }}
             onClearHistoryRuns={async () => {
@@ -1255,6 +1252,7 @@ export function App() {
             onOpenDeviceDetail={(d) => setModal({ kind: "device", device: d })}
             onOpenIpDetail={(l) => setModal({ kind: "ip", log: l })}
             onFillWirelessFromDevice={fillWirelessFromDevice}
+            onNotify={notify}
           />
         </div>
       </main>

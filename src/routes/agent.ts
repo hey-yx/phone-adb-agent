@@ -43,7 +43,7 @@ export function createAgentRoutes(agentManager: AgentManager) {
           base_url: t.String(),
           model: t.String(),
           max_steps: t.Number({ minimum: 1, maximum: 1000, default: 25 }),
-          max_duration_sec: t.Number({ minimum: 0, maximum: 86400, default: 180 }),
+          max_duration_sec: t.Number({ minimum: 0, maximum: 86400, default: 3600 }),
           max_same_screen: t.Number({ minimum: 0, maximum: 50, default: 4 }),
           max_consecutive_errors: t.Optional(t.Number({ minimum: 1, maximum: 20 })),
           max_repeat_actions: t.Optional(t.Number({ minimum: 0, maximum: 50 })),
