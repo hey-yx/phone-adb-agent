@@ -2,7 +2,9 @@
 
 本项目的所有重要变更都将记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本 (SemVer)](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.3.0] - 2026-12-03
+
+本次版本聚焦于**数据中心 ECharts 统计看板、任务执行 MP4 录屏与触控轨迹回放、UI 偏好服务端持久化**，以及 **Agent 跨步记忆、控件树直采与通用自检纠错**。
 
 ### 新增
 
@@ -74,7 +76,9 @@
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-03
+
+This release introduces the **Data Center ECharts Analytics Dashboard, Task Screen Recording & Touch Trajectory Replay, Server-Side UI Preferences Persistence**, and **Agent Cross-Step Memory & Self-Check Safeguards**.
 
 ### Added
 
