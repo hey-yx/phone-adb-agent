@@ -322,6 +322,7 @@ export function DevicesPanel({
         onSwitchTab={onSwitchTab}
         onStopDevice={onStopDevice}
         onConfirmDevice={onConfirmDevice}
+        onNotify={onNotify}
       />
 
       <div className="table-scroll">

@@ -1,7 +1,8 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
-import { fmtTime, IP_ACTION_LABELS, RUN_STATUS_LABELS } from "../api/client";
+import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
+import { api, fmtTime, IP_ACTION_LABELS, RUN_STATUS_LABELS } from "../api/client";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import type {
+  AgentMemoryRecord,
   CollectedPostRecord,
   DeviceHistoryRecord,
   HistoryRunFilter,
@@ -55,7 +56,7 @@ interface HistoryPanelProps {
   onNotify: (message: string, type?: "info" | "success" | "error") => void;
 }
 
-const SUB_TAB_ORDER: HistorySubTab[] = ["stats", "collected", "runs", "devices", "telemetry"];
+const SUB_TAB_ORDER: HistorySubTab[] = ["stats", "collected", "runs", "devices", "memories", "telemetry"];
 
 export function HistoryPanel({
   visible,
@@ -97,6 +98,99 @@ export function HistoryPanel({
   const [collectedQuery, setCollectedQuery] = useState("");
   const [copiedPostId, setCopiedPostId] = useState<number | null>(null);
   const [knownTelemetrySerials, setKnownTelemetrySerials] = useState<string[]>([]);
+  const [memories, setMemories] = useState<AgentMemoryRecord[]>([]);
+  const [memoriesLoading, setMemoriesLoading] = useState(false);
+  const [memorySerialFilter, setMemorySerialFilter] = useState("");
+  const [memoryAccountFilter, setMemoryAccountFilter] = useState("");
+  const [memoryQuery, setMemoryQuery] = useState("");
+  const [bindAccountInput, setBindAccountInput] = useState("");
+  const [bindingMemories, setBindingMemories] = useState(false);
+
+  const loadMemories = useCallback(async () => {
+    setMemoriesLoading(true);
+    try {
+      const data = await api<{ memories?: AgentMemoryRecord[] }>("/api/memories?limit=200");
+      setMemories(Array.isArray(data.memories) ? data.memories : []);
+    } catch (e) {
+      onNotify(`加载防重记忆失败: ${e instanceof Error ? e.message : String(e)}`, "error");
+    } finally {
+      setMemoriesLoading(false);
+    }
+  }, [onNotify]);
+
+  useEffect(() => {
+    if (visible) {
+      void loadMemories();
+    }
+  }, [visible, subTab, loadMemories]);
+
+  const handleDeleteMemory = async (id: number) => {
+    try {
+      await api(`/api/memories?id=${id}`, { method: "DELETE" });
+      setMemories((prev) => prev.filter((m) => m.id !== id));
+      onNotify("已删除该条防重记忆", "success");
+    } catch (e) {
+      onNotify(`删除失败: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+  };
+
+  const handleClearMemories = async () => {
+    const targetSerial = memorySerialFilter.trim();
+    const targetAccount = memoryAccountFilter;
+    const params = new URLSearchParams();
+    if (targetSerial) params.set("serial", targetSerial);
+    if (targetAccount) params.set("account_id", targetAccount);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    try {
+      await api(`/api/memories${qs}`, { method: "DELETE" });
+      setMemories((prev) =>
+        prev.filter((m) => {
+          const matchSerial = !targetSerial || m.serial === targetSerial;
+          const matchAccount =
+            !targetAccount || (targetAccount === "__empty__" ? !m.account_id : m.account_id === targetAccount);
+          return !(matchSerial && matchAccount);
+        }),
+      );
+      if (targetSerial && targetAccount) {
+        const accLabel = targetAccount === "__empty__" ? "未绑定账号" : targetAccount;
+        onNotify(`已清空设备 ${targetSerial}（账号 ${accLabel}）的防重记忆`, "success");
+      } else if (targetAccount) {
+        const accLabel = targetAccount === "__empty__" ? "未绑定账号" : targetAccount;
+        onNotify(`已清空账号 ${accLabel} 的防重记忆`, "success");
+      } else if (targetSerial) {
+        onNotify(`已清空设备 ${targetSerial} 的防重记忆`, "success");
+      } else {
+        onNotify("已清空全部防重记忆", "success");
+      }
+    } catch (e) {
+      onNotify(`清空失败: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+  };
+
+  const handleBindUnassignedMemories = async () => {
+    const accountId = bindAccountInput.trim();
+    if (!accountId) {
+      onNotify("请输入要归属的目标账号 ID", "error");
+      return;
+    }
+    setBindingMemories(true);
+    try {
+      const res = await api<{ updated?: number }>("/api/memories/bind", {
+        method: "POST",
+        body: JSON.stringify({
+          account_id: accountId,
+          ...(memorySerialFilter.trim() ? { serial: memorySerialFilter.trim() } : {}),
+        }),
+      });
+      setBindAccountInput("");
+      await loadMemories();
+      onNotify(`已将 ${res.updated ?? 0} 条未绑定记忆归属到账号 ${accountId}`, "success");
+    } catch (e) {
+      onNotify(`归属失败: ${e instanceof Error ? e.message : String(e)}`, "error");
+    } finally {
+      setBindingMemories(false);
+    }
+  };
 
   useEffect(() => {
     const incoming = Array.from(new Set(telemetrySamples.map((s) => s.serial)));
@@ -263,6 +357,25 @@ export function HistoryPanel({
           <span className="sub-tab-count tabular" id="histCountDevices">
             {deviceHistory.length + ipLogs.length}
           </span>
+        </button>
+        <button
+          ref={(el) => {
+            itemRefs.current.memories = el;
+          }}
+          type="button"
+          className="sub-tab"
+          role="tab"
+          id="histTabMemories"
+          tabIndex={subTab === "memories" ? 0 : -1}
+          aria-selected={subTab === "memories"}
+          onClick={() => switchSubTab("memories")}
+        >
+          <span>帖子防重</span>
+          {memories.length > 0 && (
+            <span className="sub-tab-count tabular" id="histCountMemories">
+              {memories.length}
+            </span>
+          )}
         </button>
         <button
           ref={(el) => {
@@ -747,6 +860,196 @@ export function HistoryPanel({
                   </tr>
                 ))
               )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Sub-view: Anti-repeat Memories */}
+      <div
+        className="sub-view"
+        id="histViewMemories"
+        hidden={subTab !== "memories"}
+        data-enter={subTab === "memories" ? subTabEnterDir : undefined}
+      >
+        <div className="table-toolbar">
+          <div className="toolbar-left">
+            <span className="field-control field-control-search">
+              <input
+                id="memorySearchInput"
+                type="search"
+                className="search-input"
+                placeholder="搜索帖子标题、作者或已发评论…"
+                value={memoryQuery}
+                onChange={(e) => setMemoryQuery(e.target.value)}
+              />
+            </span>
+            <span className="field-control field-control-select">
+              <select
+                id="memorySerialSelect"
+                className="select mono"
+                aria-label="按设备筛选防重记忆"
+                value={memorySerialFilter}
+                onChange={(e) => setMemorySerialFilter(e.target.value)}
+              >
+                <option value="">全部设备</option>
+                {Array.from(new Set(memories.map((m) => m.serial))).map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </span>
+            <span className="field-control field-control-select">
+              <select
+                id="memoryAccountSelect"
+                className="select mono"
+                aria-label="按账号筛选防重记忆"
+                value={memoryAccountFilter}
+                onChange={(e) => setMemoryAccountFilter(e.target.value)}
+              >
+                <option value="">全部账号</option>
+                {memories.some((m) => !m.account_id) && <option value="__empty__">未绑定账号</option>}
+                {Array.from(new Set(memories.map((m) => m.account_id).filter(Boolean))).map((acc) => (
+                  <option key={acc} value={acc}>
+                    {acc}
+                  </option>
+                ))}
+              </select>
+            </span>
+          </div>
+          <div className="toolbar-right">
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              disabled={memoriesLoading}
+              onClick={() => void loadMemories()}
+            >
+              {memoriesLoading ? "刷新中…" : "刷新"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost-muted"
+              disabled={!memories.length}
+              onClick={() => void handleClearMemories()}
+            >
+              {memoryAccountFilter || memorySerialFilter ? "清空当前筛选" : "清空记忆"}
+            </button>
+          </div>
+        </div>
+
+        {memories.some((m) => !m.account_id && (!memorySerialFilter || m.serial === memorySerialFilter)) && (
+          <div className="table-toolbar table-toolbar-sub">
+            <div className="toolbar-left">
+              <span className="field-hint" style={{ margin: 0 }}>
+                存在未绑定账号的历史记录，可批量归属到指定账号：
+              </span>
+              <span className="field-control" style={{ width: "200px", maxWidth: "100%" }}>
+                <input
+                  type="text"
+                  className="input mono"
+                  placeholder="输入账号 ID（如小红书号）"
+                  value={bindAccountInput}
+                  onChange={(e) => setBindAccountInput(e.target.value)}
+                />
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                disabled={bindingMemories || !bindAccountInput.trim()}
+                onClick={() => void handleBindUnassignedMemories()}
+              >
+                {bindingMemories ? "归属中…" : memorySerialFilter ? "归属当前设备旧记录" : "一键归属账号"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="table-scroll">
+          <table className="bx-table bx-table-compact" aria-label="防重记忆列表">
+            <thead>
+              <tr>
+                <th scope="col">来源 / 设备</th>
+                <th scope="col">帖子标题 / 作者</th>
+                <th scope="col">已发评论内容</th>
+                <th scope="col">记录时间</th>
+                <th scope="col" className="col-actions">
+                  操作
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {(() => {
+                const q = memoryQuery.trim().toLowerCase();
+                const filtered = memories.filter((m) => {
+                  if (memorySerialFilter && m.serial !== memorySerialFilter) return false;
+                  if (memoryAccountFilter === "__empty__" && m.account_id) return false;
+                  if (memoryAccountFilter && memoryAccountFilter !== "__empty__" && m.account_id !== memoryAccountFilter) {
+                    return false;
+                  }
+                  if (!q) return true;
+                  return (
+                    m.title.toLowerCase().includes(q) ||
+                    m.author.toLowerCase().includes(q) ||
+                    m.content.toLowerCase().includes(q) ||
+                    (m.account_id || "").toLowerCase().includes(q) ||
+                    m.serial.toLowerCase().includes(q)
+                  );
+                });
+                if (!filtered.length) {
+                  return (
+                    <tr className="row-empty">
+                      <td colSpan={5} className="table-empty-cell">
+                        {memoriesLoading
+                          ? "正在加载防重记忆…"
+                          : "暂无防重记忆记录（发表过评论后会自动记入此处，避免重复评论同一篇帖子）"}
+                      </td>
+                    </tr>
+                  );
+                }
+                return filtered.map((m) => (
+                  <tr key={m.id}>
+                    <td>
+                      <div className="cell-ellipsis" style={{ fontWeight: 500 }}>
+                        {formatAppPackageName(m.app_package) || "未知应用"}
+                      </div>
+                      <div className="mono cell-ellipsis" style={{ fontSize: "11px", opacity: 0.7 }} title={m.serial}>
+                        {m.serial}
+                      </div>
+                      {m.account_id && (
+                        <div className="mono cell-ellipsis" style={{ fontSize: "11px", opacity: 0.85 }} title={m.account_id}>
+                          账号: {m.account_id}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <div className="cell-ellipsis" title={m.title || m.entity_key}>
+                        {m.title || m.entity_key}
+                      </div>
+                      {m.author && (
+                        <div className="cell-ellipsis" style={{ fontSize: "11px", opacity: 0.7 }} title={m.author}>
+                          @{m.author}
+                        </div>
+                      )}
+                    </td>
+                    <td className="cell-ellipsis" title={m.content}>
+                      {m.content || "—"}
+                    </td>
+                    <td className="mono tabular" style={{ whiteSpace: "nowrap" }}>
+                      {fmtTime(m.created_at)}
+                    </td>
+                    <td className="col-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost-muted"
+                        onClick={() => void handleDeleteMemory(m.id)}
+                      >
+                        删除
+                      </button>
+                    </td>
+                  </tr>
+                ));
+              })()}
             </tbody>
           </table>
         </div>

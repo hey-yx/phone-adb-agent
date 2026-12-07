@@ -209,7 +209,7 @@ function TemplateFormEditor({
     const parsedRounds = Math.min(100000, Math.max(1, Math.round(Number(targetRounds) || 10)));
     const parsedDelay = Math.min(3600, Math.max(0, Number(roundDelaySec) || 0));
     const parsedMaxSteps =
-      maxSteps.trim() === "" ? null : Math.min(1000, Math.max(1, Math.round(Number(maxSteps) || 150)));
+      maxSteps.trim() === "" ? null : Math.min(1000, Math.max(1, Math.round(Number(maxSteps) || 300)));
     const parsedMaxDuration =
       maxDurationSec.trim() === "" ? null : Math.min(86400, Math.max(0, Math.round(Number(maxDurationSec) || 0)));
     const parsedCollectTplId = collectTemplateId ? Number(collectTemplateId) : null;

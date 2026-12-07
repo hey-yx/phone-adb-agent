@@ -2,6 +2,31 @@
 
 本项目的所有重要变更都将记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-07
+
+本次版本聚焦于**帖子防重跨账号记忆、混合模式与评论宏加速、多机实时同屏直控与同步群控**，以及 **火山方舟预设与自动打标签发布流**。
+
+### 新增
+
+- **帖子防重（跨账号评论去重记忆）**
+  - 新增 `src/memory.ts` 与 `agent_memories` 数据表，支持自动提取帖子/视频标题、作者与包名指纹，按设备与 `account_id` 独立隔离记忆；支持自动识别当前账号 ID、手动绑定及未绑定记录一键批量归集（`POST /api/memories/bind`）。
+  - 控制台新增 `帖子防重` 弹窗配置，数据中心新增 **帖子防重** 子页（`web/src/components/HistoryPanel.tsx`）并同步更新文档与截图。
+- **混合模式、评论宏回放与相册参考图定位**
+  - 新增 `src/hybrid.ts`，支持列表页关键词规则预筛与控件树健康时的纯文字请求，减少视觉 Token 消耗。
+  - 新增 `src/comment-macro.ts` 评论宏录制与控件树回放，以及 `src/image-locate.ts` 基于缩略图互相关的纯算法相册定位，降低重复交互的延迟与模型调用开销。
+- **多机实时同屏直控与同步群控**
+  - 升级 `web/src/components/MultiDeviceWall.tsx`，支持在同屏墙卡片上直接点击、拖拽滑动、长按、滚轮翻页，提供返回/桌面/多任务/唤醒屏幕快捷按键及多机 **同步群控** 模式。
+- **模型预设与发布流程增强**
+  - 新增 **火山方舟（豆包 Doubao）** 预设（`doubao-seed-1.6-flash`）、智谱 `glm-4.6v-flash`（免费）等模型更新与参考单价/测速延迟显示，服务商 Key 独立保存。
+  - 新增 `.githooks/`（`post-commit` / `pre-push`）与 `scripts/auto-tag.sh`，固化提交自动打标签与推送附带标签流程（`AGENTS.md`）。
+
+### 优化与修复
+
+- **人设专属话术库与采集去重**
+  - 升级人设与专属评论话术库管理，支持 **1:1 交替 / 纯 AI 实时创作 / 严格使用内容库** 三种策略；单帖多屏评论采集自动合并去重，并支持按时间/步数指令自动返回桌面停止。
+- **内置文档与测试**
+  - 更新 `docs/guide/` 相关章节与截图，新增 `tests/comment-macro.test.ts`、`tests/hybrid.test.ts`、`tests/image-locate.test.ts` 及 `agent_memories` 相关回归测试。
+
 ## [0.3.0] - 2026-12-03
 
 本次版本聚焦于**数据中心 ECharts 统计看板、任务执行 MP4 录屏与触控轨迹回放、UI 偏好服务端持久化**，以及 **Agent 跨步记忆、控件树直采与通用自检纠错**。
@@ -75,6 +100,31 @@
 # Changelog
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.4.0] - 2026-12-07
+
+This release introduces **cross-account post deduplication memory, hybrid rule-based acceleration & comment macro replay, direct multi-device wall control with sync group actions**, and **Volcengine Doubao presets with auto-tagging release hooks**.
+
+### Added
+
+- **Cross-Account Post Deduplication Memory**
+  - Added `src/memory.ts` and the `agent_memories` table to extract post/video title, author, and package fingerprints, isolated by device and `account_id` with automatic UI profile ID extraction, manual binding, and bulk migration (`POST /api/memories/bind`).
+  - Added the post-dedup configuration modal in the Console and the **Memories** sub-tab in the Data Center (`web/src/components/HistoryPanel.tsx`), along with updated docs and screenshots.
+- **Hybrid Mode, Comment Macro Replay & Album Image Locator**
+  - Added `src/hybrid.ts` for keyword pre-filtering on feed/search lists and text-only UI-tree requests when the tree is healthy, reducing vision token usage.
+  - Added `src/comment-macro.ts` for recording and replaying comment UI workflows via the UI tree, and `src/image-locate.ts` for algorithmic album thumbnail matching.
+- **Direct Multi-Device Wall Control & Sync Group Actions**
+  - Upgraded `web/src/components/MultiDeviceWall.tsx` with direct tap, swipe, long-press, scroll wheel, quick system keys (Back/Home/Recents/Wake), and **Sync Group Control** across selected devices.
+- **Model Presets & Automated Tagging Workflow**
+  - Added **Volcengine Ark (Doubao)** preset (`doubao-seed-1.6-flash`), updated Zhipu `glm-4.6v-flash` (free), per-provider API key storage, reference price badges, and latency indicators.
+  - Added `.githooks/` (`post-commit` / `pre-push`) and `scripts/auto-tag.sh` for automatic patch tagging and tag pushing (`AGENTS.md`).
+
+### Changed & Fixed
+
+- **Persona-Dedicated Comment Libraries & Collection Dedup**
+  - Upgraded persona and dedicated comment library management with **1:1 alternating / Pure AI / Strict library** strategies, cross-screen single-post comment merging, and time/step-limited auto-return-home stop directives.
+- **Documentation & Tests**
+  - Updated `docs/guide/` pages and screenshots, and added `tests/comment-macro.test.ts`, `tests/hybrid.test.ts`, `tests/image-locate.test.ts`, and `agent_memories` regression tests.
 
 ## [0.3.0] - 2026-12-03
 

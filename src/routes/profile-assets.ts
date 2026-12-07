@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { Elysia, t } from "elysia";
 
 import type { AppDatabase } from "../db";
@@ -29,8 +30,41 @@ const DEFAULT_DICEBEAR_SEED_PROVIDERS: Array<{ provider: AvatarProviderId; label
   { provider: "dicebear_lorelei", label: "DiceBear·Umami 6" },
 ];
 
-export const DEFAULT_INIT_AVATAR_COUNT = 32;
+export const DEFAULT_INIT_AVATAR_COUNT = 30;
 export const DEFAULT_INIT_NICKNAME_COUNT = 64;
+
+interface DefaultProfileAssetsBundle {
+  avatars?: Array<{
+    filename: string;
+    source?: string;
+    group_name?: string;
+    label?: string;
+    enabled?: number;
+  }>;
+  nicknames?: Array<{
+    nickname: string;
+    style?: string;
+    source?: string;
+    enabled?: number;
+  }>;
+}
+
+function loadDefaultProfileAssetsBundle(): {
+  dir: string;
+  bundle: DefaultProfileAssetsBundle | null;
+} {
+  const dir = resolve(process.cwd(), "assets/default-profile-assets");
+  const jsonPath = resolve(dir, "defaults.json");
+  if (!existsSync(jsonPath)) {
+    return { dir, bundle: null };
+  }
+  try {
+    const raw = readFileSync(jsonPath, "utf-8");
+    return { dir, bundle: JSON.parse(raw) as DefaultProfileAssetsBundle };
+  } catch {
+    return { dir, bundle: null };
+  }
+}
 
 export async function ensureDefaultProfileAssets(
   db: AppDatabase,
@@ -38,37 +72,74 @@ export async function ensureDefaultProfileAssets(
 ): Promise<{ avatarsAdded: number; nicknamesAdded: number }> {
   let avatarsAdded = 0;
   let nicknamesAdded = 0;
+  const { dir: defaultsDir, bundle } = loadDefaultProfileAssetsBundle();
 
   if (db.listProfileAvatars().length === 0) {
-    const provider: AvatarProviderId = "dicebear_lorelei";
-    const count = Math.max(1, Math.round(opts.avatarCount ?? DEFAULT_INIT_AVATAR_COUNT));
-    for (let i = 0; i < count; i++) {
-      const seed = `${provider}-init-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`;
-      const fetched = await fetchAvatarBuffer(provider, { seed });
-      const jpgBuf = await normalizeAvatarJpeg(fetched.buffer, { jitter: false });
-      const filename = `av_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}.jpg`;
-      writeAvatarFile(filename, jpgBuf);
+    const targetCount = Math.max(1, Math.round(opts.avatarCount ?? DEFAULT_INIT_AVATAR_COUNT));
+    const presetAvatars = (bundle?.avatars ?? []).slice(0, targetCount);
+
+    for (const item of presetAvatars) {
+      const srcPath = resolve(defaultsDir, "avatars", item.filename);
+      if (!existsSync(srcPath)) continue;
+      const buf = readFileSync(srcPath);
+      writeAvatarFile(item.filename, buf);
       db.createProfileAvatar({
-        filename,
-        source: provider,
-        group_name: "",
-        label: `db:lorelei #${i + 1}`,
+        filename: item.filename,
+        source: item.source || "dicebear_lorelei",
+        group_name: item.group_name || "",
+        label: item.label || "",
+        enabled: item.enabled !== 0,
       });
       avatarsAdded++;
+    }
+
+    if (avatarsAdded < targetCount) {
+      const provider: AvatarProviderId = "dicebear_lorelei";
+      const remaining = targetCount - avatarsAdded;
+      for (let i = 0; i < remaining; i++) {
+        const seed = `${provider}-init-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`;
+        const fetched = await fetchAvatarBuffer(provider, { seed });
+        const jpgBuf = await normalizeAvatarJpeg(fetched.buffer, { jitter: false });
+        const filename = `av_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}.jpg`;
+        writeAvatarFile(filename, jpgBuf);
+        db.createProfileAvatar({
+          filename,
+          source: provider,
+          group_name: "",
+          label: `db:lorelei #${i + 1}`,
+        });
+        avatarsAdded++;
+      }
     }
   }
 
   if (db.listProfileNicknames().length === 0) {
-    const count = Math.max(1, Math.round(opts.nicknameCount ?? DEFAULT_INIT_NICKNAME_COUNT));
-    const generated = generateNicknames("mixed", count);
-    const res = db.createProfileNicknamesBulk(
-      generated.map((g) => ({
-        nickname: g.nickname,
-        style: g.style,
-        source: "generator",
-      })),
-    );
-    nicknamesAdded = res.added;
+    const targetCount = Math.max(1, Math.round(opts.nicknameCount ?? DEFAULT_INIT_NICKNAME_COUNT));
+    const presetNicknames = (bundle?.nicknames ?? []).slice(0, targetCount);
+
+    if (presetNicknames.length > 0) {
+      const res = db.createProfileNicknamesBulk(
+        presetNicknames.map((n) => ({
+          nickname: n.nickname,
+          style: n.style || "mixed",
+          source: n.source || "generator",
+          enabled: n.enabled !== 0,
+        })),
+      );
+      nicknamesAdded = res.added;
+    }
+
+    if (nicknamesAdded === 0) {
+      const generated = generateNicknames("mixed", targetCount);
+      const res = db.createProfileNicknamesBulk(
+        generated.map((g) => ({
+          nickname: g.nickname,
+          style: g.style,
+          source: "generator",
+        })),
+      );
+      nicknamesAdded = res.added;
+    }
   }
 
   return { avatarsAdded, nicknamesAdded };
@@ -270,11 +341,18 @@ export function createProfileAssetsRoutes(db: AppDatabase) {
 
         for (const item of body.items.slice(0, 30)) {
           try {
-            const m = /^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/.exec(item.data_url.trim());
-            const base64 = m ? m[1]! : item.data_url.trim();
+            const trimmedUrl = item.data_url.trim();
+            if (trimmedUrl.length > 10 * 1024 * 1024) {
+              throw new Error("单张图片大小超过限制（最大约 7.5MB）");
+            }
+            const m = /^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/.exec(trimmedUrl);
+            const base64 = m ? m[1]! : trimmedUrl;
             const rawBuf = Buffer.from(base64, "base64");
             if (rawBuf.length < 32) {
               throw new Error("图片数据过小或损坏");
+            }
+            if (rawBuf.length > 8 * 1024 * 1024) {
+              throw new Error("图片解码后体积超过 8MB 上限");
             }
             const jpgBuf = await normalizeAvatarJpeg(rawBuf, { jitter: false });
             const filename = `av_up_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;

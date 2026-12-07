@@ -123,4 +123,61 @@ describe("RunRecorder and recording routes", () => {
     expect(existsSync(mp4Path)).toBe(false);
     expect(existsSync(tracePath)).toBe(false);
   });
+
+  it("subscribes video with reuseExisting=true and auto-resubscribes if stream closes mid-run", async () => {
+    const dir = makeTempDir();
+    const touchListeners = new Set<(ev: TouchInjectEvent) => void>();
+    const receivedOpts: Array<{ reuseExisting?: boolean } | undefined> = [];
+    const closeCallbacks: Array<(() => void) | undefined> = [];
+    let unsubCount = 0;
+
+    const mockScrcpy = {
+      subscribeTouchEvents: (_serial: string, fn: (ev: TouchInjectEvent) => void) => {
+        touchListeners.add(fn);
+        return () => touchListeners.delete(fn);
+      },
+      detectEnv: async () => ({
+        available: true,
+        scrcpyPath: "/usr/bin/scrcpy",
+        scrcpyVersion: "3.1",
+        ffmpegPath: "/usr/bin/ffmpeg",
+        serverPath: "/tmp/scrcpy-server.jar",
+      }),
+      subscribeVideoPackets: async (
+        _serial: string,
+        _onPacket: unknown,
+        onClose?: () => void,
+        options?: { reuseExisting?: boolean },
+      ) => {
+        receivedOpts.push(options);
+        closeCallbacks.push(onClose);
+        return () => {
+          unsubCount++;
+        };
+      },
+    } as unknown as ScrcpyStreamManager;
+
+    const recorder = new RunRecorder({
+      runId: 99,
+      serial: "TEST_RECONNECT",
+      scrcpy: mockScrcpy,
+      recordingsDir: dir,
+      enableVideo: true,
+    });
+    recorder.start();
+
+    await Bun.sleep(30);
+    expect(receivedOpts).toHaveLength(1);
+    expect(receivedOpts[0]).toEqual({ reuseExisting: true });
+
+    // Simulate stream closing mid-run (e.g. live viewer reconnected); RunRecorder should resubscribe.
+    closeCallbacks[0]?.();
+    await Bun.sleep(450);
+
+    expect(receivedOpts).toHaveLength(2);
+    expect(receivedOpts[1]).toEqual({ reuseExisting: true });
+
+    await recorder.stop();
+    expect(unsubCount).toBe(1);
+  });
 });

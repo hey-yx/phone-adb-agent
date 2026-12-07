@@ -394,12 +394,14 @@ export function App() {
     [refreshDevices, scanMdns, loadSavedTaskOptions, loadPersonasAndLibraries, loadCollectedData, loadHistoryData],
   );
 
-  const pollAgentState = useCallback(async () => {
+  const pollAgentStateOnce = useCallback(async () => {
     const epoch = pollEpochRef.current;
     const serial = selectedSerialRef.current;
     try {
       const serialParam = serial ? `&serial=${encodeURIComponent(serial)}` : "";
-      const st = await api<AgentStateResponse>(`/api/agent/state?since=${lastEventCountRef.current}${serialParam}`);
+      const st = await api<AgentStateResponse>(`/api/agent/state?since=${lastEventCountRef.current}${serialParam}`, {
+        signal: AbortSignal.timeout(8000),
+      });
       if (epoch !== pollEpochRef.current || serial !== selectedSerialRef.current) return;
       if (st.runs_by_serial) {
         const nextRuns = st.runs_by_serial;
@@ -446,7 +448,7 @@ export function App() {
         setCurrentStep(0);
         setLastElapsedSec(0);
         setEvents([]);
-        void pollAgentState();
+        /* 下一个轮询周期会补齐 */
         return;
       }
       if (nextRunId !== null) {
@@ -484,7 +486,7 @@ export function App() {
         setLastElapsedSec(0);
         setEvents([]);
         if (totalEvents > 0) {
-          void pollAgentState();
+          /* 下一个轮询周期会补齐 */
         }
         return;
       }
@@ -527,6 +529,18 @@ export function App() {
       // ignore transient poll error
     }
   }, [notify, loadCollectedData]);
+
+  const pollInFlightRef = useRef(false);
+  const pollAgentState = useCallback(async () => {
+    // 串行化轮询：避免重叠响应乱序导致事件重复/重置，请求带超时防止挂死后永久不同步
+    if (pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
+    try {
+      await pollAgentStateOnce();
+    } finally {
+      pollInFlightRef.current = false;
+    }
+  }, [pollAgentStateOnce]);
 
   const loadPresets = useCallback(
     async (opts?: { refresh?: boolean; notifyResult?: boolean }) => {
@@ -571,9 +585,13 @@ export function App() {
     void loadPersonasAndLibraries();
     void loadCollectedData();
     void refreshDevices();
+  }, [loadPresets, loadSavedTaskOptions, loadPersonasAndLibraries, loadCollectedData, refreshDevices]);
+
+  useEffect(() => {
     void pollAgentState();
 
     const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void pollAgentState();
     }, 650);
     const devTimer = setInterval(() => {
@@ -581,7 +599,10 @@ export function App() {
       void refreshDevices({ silent: true });
     }, 3000);
     const onVis = () => {
-      if (!document.hidden) void refreshDevices({ silent: true });
+      if (!document.hidden) {
+        void pollAgentState();
+        void refreshDevices({ silent: true });
+      }
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
@@ -589,7 +610,7 @@ export function App() {
       clearInterval(devTimer);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [loadPresets, loadSavedTaskOptions, loadCollectedData, refreshDevices, pollAgentState]);
+  }, [pollAgentState, refreshDevices]);
 
   useEffect(() => {
     pollEpochRef.current += 1;
@@ -637,38 +658,58 @@ export function App() {
     }
     const loopMode = prefs.loopMode;
     const targetRounds = Math.min(100000, Math.max(1, Math.round(Number(prefs.targetRounds) || 10)));
-    return {
-      serial,
-      task,
-      api_key: prefs.apiKey.trim(),
-      base_url: baseUrl,
-      model,
-      max_steps: Math.min(1000, Math.max(1, Math.round(Number(prefs.maxSteps) || 25))),
-      max_duration_sec: Math.min(86400, Math.max(0, Number(prefs.maxDuration) || 0)),
-      max_same_screen: Math.min(50, Math.max(0, Math.round(Number(prefs.maxSameScreen) || 0))),
-      step_delay_sec: Math.min(10, Math.max(0.2, Number(prefs.stepDelay) || 1.0)),
-      confirm_sensitive_actions: prefs.confirmSensitive,
-      loop_mode: loopMode,
-      target_rounds: loopMode === "count" ? targetRounds : loopMode === "infinite" ? 0 : 1,
-      round_delay_sec: Math.min(3600, Math.max(0, Number(prefs.roundDelay) || 0)),
-      rotate_ip_every: Math.min(10000, Math.max(0, Math.round(Number(prefs.rotateIpEvery) || 0))),
-      use_scrcpy: prefs.useScrcpy,
-      use_ui_tree: prefs.useUiTree,
-      vlm_max_side: Math.min(1920, Math.max(480, Math.round(Number(prefs.vlmMaxSide) || 896))),
-      app_user_id: prefs.appUserId.trim() !== "" ? Number(prefs.appUserId) : null,
-      reasoning_effort: prefs.reasoningEffort,
-      ...(prefs.collectTemplateId ? { collect_template_id: Number(prefs.collectTemplateId) } : {}),
-      ...(prefs.collectFields.length ? { collect_fields: prefs.collectFields } : {}),
-      ...(prefs.profileUpdate.enabled ? { profile_update: prefs.profileUpdate } : {}),
-      ...(prefs.personaId || prefs.libraryId || prefs.promoIntent.trim()
-        ? {
-            persona_id: prefs.personaId ? Number(prefs.personaId) : null,
-            library_id: prefs.commentMode === "ai_only" || !prefs.libraryId ? null : Number(prefs.libraryId),
-            comment_mode: prefs.commentMode,
-            promo_intent: prefs.promoIntent.trim(),
-          }
-        : {}),
-    };
+      const validCollectTemplateId =
+        prefs.collectTemplateId &&
+        (collectTemplates.length === 0 || collectTemplates.some((t) => String(t.id) === prefs.collectTemplateId))
+          ? Number(prefs.collectTemplateId)
+          : null;
+      const validPersonaId =
+        prefs.personaId && (personas.length === 0 || personas.some((p) => String(p.id) === prefs.personaId))
+          ? Number(prefs.personaId)
+          : null;
+      const validLibraryId =
+        prefs.commentMode !== "ai_only" &&
+        prefs.libraryId &&
+        (commentLibraries.length === 0 || commentLibraries.some((l) => String(l.id) === prefs.libraryId))
+          ? Number(prefs.libraryId)
+          : null;
+
+      return {
+        serial,
+        task,
+        api_key: prefs.apiKey.trim(),
+        base_url: baseUrl,
+        model,
+        max_steps: Math.min(1000, Math.max(1, Math.round(Number(prefs.maxSteps) || 300))),
+        max_duration_sec: Math.min(86400, Math.max(0, Number(prefs.maxDuration) || 0)),
+        max_same_screen: Math.min(50, Math.max(0, Math.round(Number(prefs.maxSameScreen) || 0))),
+        step_delay_sec: Math.min(10, Math.max(0.2, Number(prefs.stepDelay) || 0.4)),
+        confirm_sensitive_actions: prefs.confirmSensitive,
+        loop_mode: loopMode,
+        target_rounds: loopMode === "count" ? targetRounds : loopMode === "infinite" ? 0 : 1,
+        round_delay_sec: Math.min(3600, Math.max(0, Number(prefs.roundDelay) || 0)),
+        rotate_ip_every: Math.min(10000, Math.max(0, Math.round(Number(prefs.rotateIpEvery) || 0))),
+        use_scrcpy: prefs.useScrcpy,
+        use_ui_tree: prefs.useUiTree,
+        vlm_max_side: Math.min(1920, Math.max(480, Math.round(Number(prefs.vlmMaxSide) || 896))),
+        app_user_id: prefs.appUserId.trim() !== "" ? Number(prefs.appUserId) : null,
+        memory_enabled: prefs.memoryEnabled,
+        hybrid_mode: prefs.hybridMode,
+        auto_push_comment_image: prefs.autoPushCommentImage,
+        account_id: prefs.memoryEnabled ? (prefs.accountId.trim() || null) : null,
+        reasoning_effort: prefs.reasoningEffort,
+        ...(validCollectTemplateId ? { collect_template_id: validCollectTemplateId } : {}),
+        ...(prefs.collectFields.length ? { collect_fields: prefs.collectFields } : {}),
+        ...(prefs.profileUpdate.enabled ? { profile_update: prefs.profileUpdate } : {}),
+        ...(validPersonaId || validLibraryId || prefs.promoIntent.trim()
+          ? {
+              persona_id: validPersonaId,
+              library_id: validLibraryId,
+              comment_mode: prefs.commentMode,
+              promo_intent: prefs.promoIntent.trim(),
+            }
+          : {}),
+      };
   };
 
   const selectConsolePersona = useCallback(
@@ -820,7 +861,7 @@ export function App() {
         target_rounds: Number(prefs.targetRounds || 10),
         round_delay_sec: Number(prefs.roundDelay || 2),
         rotate_ip_every: Number(prefs.rotateIpEvery || 0),
-        max_steps: prefs.maxSteps.trim() !== "" ? Math.min(1000, Math.max(1, Math.round(Number(prefs.maxSteps) || 150))) : null,
+        max_steps: prefs.maxSteps.trim() !== "" ? Math.min(1000, Math.max(1, Math.round(Number(prefs.maxSteps) || 300))) : null,
         max_duration_sec: null,
         use_scrcpy: prefs.useScrcpy,
         use_ui_tree: prefs.useUiTree,
@@ -870,11 +911,21 @@ export function App() {
         t.use_scrcpy !== null && t.use_scrcpy !== undefined ? Boolean(t.use_scrcpy) : prev.useScrcpy,
       useUiTree:
         t.use_ui_tree !== null && t.use_ui_tree !== undefined ? Boolean(t.use_ui_tree) : prev.useUiTree,
-      personaId: t.persona_id ? String(t.persona_id) : "",
-      libraryId: t.library_id ? String(t.library_id) : "",
+      personaId:
+        t.persona_id && (personas.length === 0 || personas.some((p) => p.id === t.persona_id))
+          ? String(t.persona_id)
+          : "",
+      libraryId:
+        t.library_id && (commentLibraries.length === 0 || commentLibraries.some((l) => l.id === t.library_id))
+          ? String(t.library_id)
+          : "",
       commentMode: (t.comment_mode as CommentMode | null) || prev.commentMode,
       promoIntent: t.promo_intent ?? "",
-      collectTemplateId: t.collect_template_id ? String(t.collect_template_id) : "",
+      collectTemplateId:
+        t.collect_template_id &&
+        (collectTemplates.length === 0 || collectTemplates.some((tpl) => tpl.id === t.collect_template_id))
+          ? String(t.collect_template_id)
+          : "",
       collectFields: Array.isArray(t.collect_fields) ? t.collect_fields : [],
       profileUpdate: t.profile_update?.enabled
         ? { ...DEFAULT_PROFILE_UPDATE_PREF, ...t.profile_update }
@@ -913,14 +964,24 @@ export function App() {
       targetRounds: String(r.target_rounds || 10),
       roundDelay: typeof r.round_delay_sec === "number" ? String(r.round_delay_sec) : prev.roundDelay,
       rotateIpEvery: typeof r.rotate_ip_every === "number" ? String(r.rotate_ip_every) : prev.rotateIpEvery,
-      personaId: r.persona_id ? String(r.persona_id) : "",
-      libraryId: r.library_id ? String(r.library_id) : "",
+      personaId:
+        r.persona_id && (personas.length === 0 || personas.some((p) => p.id === r.persona_id))
+          ? String(r.persona_id)
+          : "",
+      libraryId:
+        r.library_id && (commentLibraries.length === 0 || commentLibraries.some((l) => l.id === r.library_id))
+          ? String(r.library_id)
+          : "",
       commentMode:
         r.comment_mode === "ai_only" || r.comment_mode === "library_only" || r.comment_mode === "hybrid"
           ? r.comment_mode
           : prev.commentMode,
       promoIntent: r.promo_intent ?? "",
-      collectTemplateId: r.collect_template_id ? String(r.collect_template_id) : "",
+      collectTemplateId:
+        r.collect_template_id &&
+        (collectTemplates.length === 0 || collectTemplates.some((tpl) => tpl.id === r.collect_template_id))
+          ? String(r.collect_template_id)
+          : "",
       collectFields: Array.isArray(r.collect_fields) ? r.collect_fields : [],
     }));
     switchTab("console");

@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import sharp from "sharp";
 
 import {
@@ -36,11 +39,14 @@ import {
   buildReasoningRequestParams,
   buildSystemPrompt,
   encodeScreenshotForVlm,
+  formatDurationLabel,
   getCollectedDedupKey,
   inferLaunchAppQuery,
+  isCollectionTask,
   isDashScopeEndpoint,
   mergeCollectedPayloads,
   computeSwipeDurationMs,
+  extractCollectedCommentsFromUiNodes,
   extractCollectedFromUiNodes,
   normalizeCollectedPayload,
   normalizeCollectedPayloads,
@@ -49,6 +55,7 @@ import {
   normSwipeToPixels,
   normToPixel,
   orientScreenSize,
+  parseTaskStopDirective,
   parseActionJson,
   PhoneAgentRunner,
   summarizeCollectedPayload,
@@ -58,6 +65,11 @@ import {
 import { VlmConcurrencyLimiter } from "../src/agent-manager";
 import { AppDatabase } from "../src/db";
 import { app, createApp } from "../src/index";
+import {
+  extractAccountIdFromUi,
+  extractPostFingerprint,
+  findMatchingMemory,
+} from "../src/memory";
 import {
   computeScreenSignatureFromSharp,
   DEFAULT_SAFETY_CONFIG,
@@ -99,6 +111,11 @@ import {
   selectLibraryItemsForPrompt,
 } from "../src/personas";
 import { resolveModelCredentials } from "../src/utils";
+import {
+  applyApiKeyUpdate,
+  applyProviderSelection,
+  normalizePrefs,
+} from "../web/src/utils/preferences";
 import {
   buildCollectedDetailPairs,
   buildDynamicCollectedTable,
@@ -3009,7 +3026,7 @@ describe("Personas & Comment Library", () => {
     const db = new AppDatabase(":memory:");
     const initialPersonas = db.listPersonas();
     const initialLibs = db.listCommentLibraries();
-    expect(initialPersonas.length).toBeGreaterThanOrEqual(4);
+    expect(initialPersonas.length).toBe(3);
     expect(initialLibs.length).toBeGreaterThanOrEqual(2);
 
     const parsedBulk = parseBulkCommentLines(
@@ -3073,7 +3090,7 @@ describe("Personas & Comment Library", () => {
     const listPersonasRes = await testApp.handle(new Request("http://localhost/api/personas"));
     expect(listPersonasRes.status).toBe(200);
     const { personas } = (await listPersonasRes.json()) as { personas: Array<{ id: number; name: string }> };
-    expect(personas.length).toBeGreaterThanOrEqual(4);
+    expect(personas.length).toBe(3);
 
     const createLibRes = await testApp.handle(
       new Request("http://localhost/api/comment-libraries", {
@@ -3682,9 +3699,10 @@ describe("Schema-free & Chinese-alias collected rendering and normalization", ()
     expect(defaultPersonaNames).toContain("真实体验分享者");
     expect(defaultDb.listCollectionTemplates().map((t) => t.name)).toContain("图文笔记采集");
     const defaultTaskNames = defaultDb.listSavedTasks().map((t) => t.name);
-    expect(defaultTaskNames).toContain("示例：推荐流快慢节奏浏览与互动");
-    expect(defaultTaskNames).toContain("示例：图文笔记关键词采集");
-    expect(defaultTaskNames).toContain("示例：电商商品搜索比价采集");
+    expect(defaultTaskNames).toContain("示例：自动更新小红书昵称与头像");
+    expect(defaultTaskNames).toContain("示例：自动更新抖音昵称与头像");
+    expect(defaultTaskNames).toContain("抖音漫游养号");
+    expect(defaultTaskNames).toContain("小红书漫游养号");
     // Re-seeding default saved tasks via route is idempotent
     const defaultApp = createApp(defaultDb);
     const seedTasksRes = await defaultApp.handle(
@@ -4103,8 +4121,8 @@ describe("Bugfix regressions", () => {
     expect(parsed.map((p) => p.port)).toEqual([8000, 11434]);
   });
 
-  test("VLM timeout is 30s, tap repeat detection buckets nearby coords, UiTreeCircuitBreaker cools down, and PhoneAgentRunner emits tap feedback", async () => {
-    expect(VLM_ATTEMPT_TIMEOUT_MS).toBe(30_000);
+  test("VLM timeout is 15s, tap repeat detection buckets nearby coords, UiTreeCircuitBreaker cools down, and PhoneAgentRunner emits tap feedback", async () => {
+    expect(VLM_ATTEMPT_TIMEOUT_MS).toBe(15_000);
 
     // Nearby blind tap nudges collapse into the same repeat bucket
     const sig1 = buildActionRepeatSignature("tap", { action: "tap", x: 889, y: 560 });
@@ -5065,5 +5083,1498 @@ describe("execution intelligence and loop safeguards", () => {
     const e1 = getCollectedDedupKey({ app_package: "com.app", status: "ok", tag: "a" });
     const e2 = getCollectedDedupKey({ app_package: "com.app", status: "ok", tag: "b" });
     expect(e1).not.toBe(e2);
+  });
+
+  test("per-preset API keys are isolated across providers and migrate legacy single apiKey", () => {
+    const presets = [
+      {
+        id: "local_openai_compatible_3425",
+        label: "本地代理 :3425",
+        base_url: "http://127.0.0.1:3425/v1",
+        default_model: "deepseek-v4.1-flash-free",
+        notes: "",
+        source: "local_service" as const,
+        requires_api_key: false,
+      },
+      {
+        id: "qwen",
+        label: "阿里云百炼 Qwen-VL",
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        default_model: "qwen3.8-flash",
+        notes: "",
+        source: "builtin" as const,
+        requires_api_key: true,
+      },
+      {
+        id: "zhipu",
+        label: "智谱 AI",
+        base_url: "https://open.bigmodel.cn/api/paas/v4",
+        default_model: "glm-4.6v-flash",
+        notes: "",
+        source: "builtin" as const,
+        requires_api_key: true,
+      },
+    ];
+
+    // 1. Legacy single apiKey migrates only into the active provider (qwen)
+    const migrated = normalizePrefs({
+      provider: "qwen",
+      model: "qwen3.8-flash",
+      baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      apiKey: "sk-aliyun-only",
+    });
+    expect(migrated.apiKey).toBe("sk-aliyun-only");
+    expect(migrated.apiKeysByProvider).toEqual({ qwen: "sk-aliyun-only" });
+
+    // 2. Switching to local 3425 does NOT inherit the Alibaba key
+    const onLocal = applyProviderSelection(migrated, "local_openai_compatible_3425", presets);
+    expect(onLocal.provider).toBe("local_openai_compatible_3425");
+    expect(onLocal.baseUrl).toBe("http://127.0.0.1:3425/v1");
+    expect(onLocal.apiKey).toBe("");
+    expect(onLocal.apiKeysByProvider.qwen).toBe("sk-aliyun-only");
+
+    // 3. Switching to zhipu and entering a separate key keeps qwen untouched
+    const onZhipu = applyProviderSelection(onLocal, "zhipu", presets);
+    expect(onZhipu.apiKey).toBe("");
+    const onZhipuWithKey = applyApiKeyUpdate(onZhipu, "sk-zhipu-key");
+    expect(onZhipuWithKey.apiKey).toBe("sk-zhipu-key");
+    expect(onZhipuWithKey.apiKeysByProvider).toEqual({
+      qwen: "sk-aliyun-only",
+      local_openai_compatible_3425: "",
+      zhipu: "sk-zhipu-key",
+    });
+
+    // 4. Switching back to qwen restores the Alibaba key
+    const backToQwen = applyProviderSelection(onZhipuWithKey, "qwen", presets);
+    expect(backToQwen.apiKey).toBe("sk-aliyun-only");
+    expect(backToQwen.apiKeysByProvider.zhipu).toBe("sk-zhipu-key");
+  });
+
+  test("resolveModelCredentials isolates provider-specific env keys from local and other cloud endpoints", () => {
+    const prevDash = process.env.DASHSCOPE_API_KEY;
+    const prevVlm = process.env.VLM_API_KEY;
+    const prevZhipu = process.env.ZHIPU_API_KEY;
+    const prevBigModel = process.env.BIGMODEL_API_KEY;
+    const prevZhipuAi = process.env.ZHIPUAI_API_KEY;
+    process.env.DASHSCOPE_API_KEY = "sk-env-dashscope";
+    delete process.env.VLM_API_KEY;
+    delete process.env.ZHIPU_API_KEY;
+    delete process.env.BIGMODEL_API_KEY;
+    delete process.env.ZHIPUAI_API_KEY;
+    try {
+      const localCreds = resolveModelCredentials({
+        api_key: "",
+        base_url: "http://127.0.0.1:3425/v1",
+        model: "deepseek-v4.1-flash-free",
+      });
+      expect(localCreds.ok).toBe(true);
+      if (localCreds.ok) {
+        expect(localCreds.apiKey).toBe("local");
+      }
+
+      const zhipuCreds = resolveModelCredentials({
+        api_key: "",
+        base_url: "https://open.bigmodel.cn/api/paas/v4",
+        model: "glm-4.6v-flash",
+      });
+      expect(zhipuCreds.ok).toBe(false);
+
+      const qwenCreds = resolveModelCredentials({
+        api_key: "",
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model: "qwen3.8-flash",
+      });
+      expect(qwenCreds.ok).toBe(true);
+      if (qwenCreds.ok) {
+        expect(qwenCreds.apiKey).toBe("sk-env-dashscope");
+      }
+    } finally {
+      if (prevDash !== undefined) process.env.DASHSCOPE_API_KEY = prevDash;
+      else delete process.env.DASHSCOPE_API_KEY;
+      if (prevVlm !== undefined) process.env.VLM_API_KEY = prevVlm;
+      if (prevZhipu !== undefined) process.env.ZHIPU_API_KEY = prevZhipu;
+      if (prevBigModel !== undefined) process.env.BIGMODEL_API_KEY = prevBigModel;
+      if (prevZhipuAi !== undefined) process.env.ZHIPUAI_API_KEY = prevZhipuAi;
+    }
+  });
+
+  test("single-post comment collect aggregates element_ids, tolerates transient back, merges sub_comments/overwrites, and preserves cross-round dedup", async () => {
+    const uiNodes = parseUiHierarchyXml(
+      `<hierarchy rotation="0">
+        <node text="评论1：这章真的有人盖吗" content-desc="" bounds="[40,300][900,380]" />
+        <node text="评论2：我朋友也干过" content-desc="" bounds="[40,400][900,480]" />
+      </hierarchy>`,
+      1080,
+      2400,
+    );
+    const agg = extractCollectedCommentsFromUiNodes([1, 2, 1], uiNodes, { keyword: "实习盖章" });
+    expect(agg).toEqual({
+      keyword: "实习盖章",
+      comments: ["评论1：这章真的有人盖吗", "评论2：我朋友也干过"],
+    });
+
+    // mergeCollectedPayloads & upsertCollectedPost support sub_comments union and field overwrite
+    const { merged, changed } = mergeCollectedPayloads(
+      {
+        title: "实习盖章离谱经历",
+        content: "纯文本帖子正文内容",
+        likes: "12",
+        comments: ["评论A"],
+        sub_comments: ["回复A1"],
+        analysis: "初步分析",
+      },
+      {
+        title: "实习盖章离谱经历",
+        likes: "15",
+        comments: ["评论A", "评论B"],
+        sub_comments: ["回复A1", "回复A2"],
+        analysis: "完整分析",
+      },
+    );
+    expect(changed).toBe(true);
+    expect(merged.likes).toBe("15");
+    expect(merged.comments).toEqual(["评论A", "评论B"]);
+    expect(merged.sub_comments).toEqual(["回复A1", "回复A2"]);
+    expect(merged.analysis).toBe("完整分析");
+
+    const db = new AppDatabase(":memory:");
+    const runId = db.createTaskRun({
+      serial: "dev-xhs-opt",
+      task: "小红书采集实习盖章评论",
+      model: "mock-vlm",
+      base_url: "http://mock",
+      loop_mode: "count",
+      target_rounds: 2,
+    });
+    const r1 = db.upsertCollectedPost({
+      run_id: runId,
+      serial: "dev-xhs-opt",
+      payload: {
+        title: "实习盖章离谱经历",
+        content: "纯文本帖子正文内容",
+        likes: "12",
+        comments: ["评论A"],
+        sub_comments: ["回复A1"],
+      },
+    });
+    const r2 = db.upsertCollectedPost({
+      run_id: runId,
+      serial: "dev-xhs-opt",
+      payload: merged,
+    });
+    expect(r1.inserted).toBe(true);
+    expect(r2.inserted).toBe(false);
+    expect(r2.record.id).toBe(r1.record.id);
+    expect(r2.record.likes).toBe("15");
+    expect(JSON.parse(r2.record.raw_json).sub_comments).toEqual(["回复A1", "回复A2"]);
+
+    // Runner test: 2 rounds, active post element_ids aggregation, transient back retention, cross-round prompt memory & comment guide
+    const screenPng = await sharp({
+      create: { width: 1080, height: 2400, channels: 3, background: { r: 245, g: 245, b: 245 } },
+    })
+      .png()
+      .toBuffer();
+    let stepScreenSeed = 0;
+    const makeNextPng = async () => {
+      stepScreenSeed += 1;
+      return sharp({
+        create: {
+          width: 1080,
+          height: 2400,
+          channels: 3,
+          background: { r: (stepScreenSeed * 25) % 250, g: 200, b: 180 },
+        },
+      })
+        .png()
+        .toBuffer();
+    };
+    const fakeAdb = {
+      getScreenSize: async () => ({ width: 1080, height: 2400 }),
+      isScreenAsleep: async () => false,
+      getCurrentApp: async () => "com.xingin.xhs/.index.v2.IndexActivityV2",
+      screencap: makeNextPng,
+      dumpUiHierarchyXml: async () =>
+        `<hierarchy rotation="0">
+          <node text="评论1：这章真的有人盖吗" content-desc="" bounds="[40,300][900,380]" />
+          <node text="评论2：我朋友也干过" content-desc="" bounds="[40,400][900,480]" />
+        </hierarchy>`,
+      keyevent: async () => {},
+      tap: async () => {},
+      swipe: async () => {},
+    } as unknown as ADBController;
+    expect(screenPng.length).toBeGreaterThan(0);
+
+    const actions = [
+      // Round 1: collect plain-text post (no title), transient back (e.g. close popup), collect comments via element_ids, finish
+      {
+        thought: "采集纯文本帖子正文",
+        action: "collect",
+        collected: {
+          keyword: "实习盖章",
+          content: "朋友公司让我自己刻个萝卜章盖实习证明，离大谱了",
+        },
+      },
+      { thought: "关掉弹出的键盘或大图", action: "back" },
+      { thought: "用控件树批量采集评论区", action: "collect", element_ids: [1, 2] },
+      { thought: "本篇完成", action: "finish", reason: "round 1 done" },
+      // Round 2: inspect prompt for previousRoundsCollectedSummaries and finish
+      { thought: "查看第2轮提示词后结束", action: "finish", reason: "round 2 done" },
+    ];
+    const prompts: string[] = [];
+    const runner = new PhoneAgentRunner(
+      fakeAdb,
+      "dev-xhs-opt",
+      "打开小红书搜索实习盖章，展开折叠评论并收集子评论，一个帖子为一篇",
+      "mock-key",
+      "http://127.0.0.1:9999/v1",
+      "mock-vlm",
+      { ...DEFAULT_SAFETY_CONFIG, maxSteps: 10, stepDelaySec: 0 },
+      () => {},
+      { loopMode: "count", targetRounds: 2, roundDelaySec: 0, rotateIpEvery: 0 },
+      undefined,
+      async () => ({ bytes: await makeNextPng(), source: "scrcpy" as const }),
+      true,
+      {
+        onCollect: (payload, meta) => {
+          db.upsertCollectedPost({
+            run_id: runId,
+            serial: "dev-xhs-opt",
+            payload,
+            previousPayload: meta.previousPayload,
+          });
+        },
+      },
+    );
+    (runner as unknown as {
+      client: { chat: { completions: { create: (req: { messages: Array<{ content: unknown }> }) => Promise<{ choices: Array<{ message: { content: string } }> }> } } };
+    }).client = {
+      chat: {
+        completions: {
+          create: async (req) => {
+            const userMsg = req.messages[1]?.content;
+            if (Array.isArray(userMsg)) {
+              const textPart = userMsg.find((p) => (p as { type?: string }).type === "text") as { text?: string } | undefined;
+              if (textPart?.text) prompts.push(textPart.text);
+            }
+            const nextAction = actions[prompts.length - 1] ?? { thought: "done", action: "finish", reason: "done" };
+            return { choices: [{ message: { content: JSON.stringify(nextAction) } }] };
+          },
+        },
+      },
+    };
+
+    await runner.run();
+
+    // First prompt includes comment & sub-comment guide
+    expect(prompts[0]).toContain("【评论与子评论采集规范】");
+    expect(prompts[0]).toContain("展开 X 条回复");
+    // Round 2 prompt retains Round 1 post in history list so it won't be clicked again
+    expect(prompts[prompts.length - 1]).toContain("历史轮次已采集清单");
+    expect(prompts[prompts.length - 1]).toContain("朋友公司让我自己刻个萝卜章盖实习证明");
+
+    // In DB, only 1 new post was inserted for this runner (total 2 in this runId including r1 above), with both comments merged!
+    const posts = db.listCollectedPosts({ runId });
+    expect(posts.length).toBe(2);
+    const plainPost = posts.find((p) => p.content.includes("萝卜章"));
+    expect(plainPost).toBeDefined();
+    expect(JSON.parse(plainPost!.comments_json)).toEqual(["评论1：这章真的有人盖吗", "评论2：我朋友也干过"]);
+
+    // Search-box clear "Delete" button should not trigger false sensitive pause
+    expect(
+      detectSensitiveReason({
+        action: "tap",
+        thought: "点击搜索框里的叉号清空旧关键词",
+        targetOwnLabel: "Delete",
+        vlmSensitive: false,
+      }),
+    ).toBeNull();
+    expect(
+      detectSensitiveReason({
+        action: "tap",
+        thought: "删除这条笔记",
+        targetOwnLabel: "Delete",
+        vlmSensitive: false,
+      }),
+    ).not.toBeNull();
+  });
+
+  test("deleting persona, library, or collection template clears saved_tasks references and init cleans dangling ids", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phone-agent-dangling-"));
+    try {
+      const dbPath = join(dir, "test.db");
+      const db1 = new AppDatabase(dbPath, { seedPath: null });
+      const persona = db1.createPersona({ name: "临时人设", tone_style: "测试风格" });
+      const lib = db1.createCommentLibrary({ name: "临时话术库", persona_id: persona.id });
+      const tpl = db1.createCollectionTemplate({ name: "临时采集模板", fields: ["title"] });
+
+      const saved = db1.saveTaskTemplate({
+        name: "引用测试模板",
+        task: "刷一刷首页",
+        loop_mode: "once",
+        target_rounds: 1,
+        round_delay_sec: 2,
+        rotate_ip_every: 0,
+        persona_id: persona.id,
+        library_id: lib.id,
+        collect_template_id: tpl.id,
+      });
+
+      expect(db1.deletePersona(persona.id)).toBe(true);
+      expect(db1.listSavedTasks().find((t) => t.id === saved.id)?.persona_id).toBeNull();
+      expect(db1.getCommentLibrary(lib.id)?.persona_id).toBeNull();
+
+      expect(db1.deleteCommentLibrary(lib.id)).toBe(true);
+      expect(db1.listSavedTasks().find((t) => t.id === saved.id)?.library_id).toBeNull();
+
+      expect(db1.deleteCollectionTemplate(tpl.id)).toBe(true);
+      expect(db1.listSavedTasks().find((t) => t.id === saved.id)?.collect_template_id).toBeNull();
+
+      // Simulate historical dangling references written before cleanup existed
+      db1.db.query("UPDATE saved_tasks SET persona_id = 999, library_id = 888, collect_template_id = 777 WHERE id = ?").run(saved.id);
+      db1.db.close();
+
+      const db2 = new AppDatabase(dbPath, { seedPath: null });
+      const cleaned = db2.listSavedTasks().find((t) => t.id === saved.id);
+      expect(cleaned?.persona_id).toBeNull();
+      expect(cleaned?.library_id).toBeNull();
+      expect(cleaned?.collect_template_id).toBeNull();
+      db2.db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("PhoneAgentRunner pauses on take_over and resumes in-place when user confirms continue", async () => {
+    const adb = new ADBController();
+    (adb as unknown as { runText: (args: string[]) => Promise<string> }).runText = async (args) => {
+      const cmd = args.join(" ");
+      if (cmd.includes("mWakefulness")) return "mWakefulness=Awake";
+      if (cmd.includes("wm size")) return "Physical size: 1080x2400";
+      if (cmd.includes("dumpsys activity activities")) return "topResumedActivity=ActivityRecord{1 u0 com.ss.android.ugc.aweme/.main.MainActivity}";
+      return "";
+    };
+    (adb as unknown as { dumpUiHierarchyXml: () => Promise<string> }).dumpUiHierarchyXml = async () => "";
+
+    let vlmStep = 0;
+    const srv = Bun.serve({
+      port: 0,
+      async fetch() {
+        vlmStep++;
+        if (vlmStep === 1) {
+          return Response.json({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    thought: "收到来电弹窗，请求人工接管",
+                    action: "take_over",
+                    reason: "手机收到来电，请处理通话后继续",
+                  }),
+                },
+              },
+            ],
+          });
+        }
+        return Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({ thought: "来电已处理，继续并完成任务", action: "finish", reason: "done" }),
+              },
+            },
+          ],
+        });
+      },
+    });
+
+    try {
+      const events: Array<{ type: string; action?: string; message: string }> = [];
+      const png = await makePng(40, 80, 120);
+      let runner!: PhoneAgentRunner;
+      runner = new PhoneAgentRunner(
+        adb,
+        "dev-takeover-pause",
+        "刷视频任务",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        DEFAULT_SAFETY_CONFIG,
+        (ev) => {
+          events.push({ type: ev.type, action: ev.action, message: ev.message });
+          if (ev.type === "confirm_required") {
+            setTimeout(() => runner.resolveConfirmation(true), 25);
+          }
+        },
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        false,
+      );
+      await runner.run();
+
+      expect(vlmStep).toBe(2);
+      expect(events.some((e) => e.type === "confirm_required" && e.action === "take_over")).toBe(true);
+      expect(events.some((e) => e.type === "status" && e.message.includes("人工接管已完成"))).toBe(true);
+      expect(events.some((e) => e.type === "finished")).toBe(true);
+      expect(events.some((e) => e.type === "interrupted")).toBe(false);
+    } finally {
+      srv.stop(true);
+    }
+  });
+});
+
+describe("task stop directive & prompt time awareness", () => {
+  test("parseTaskStopDirective extracts duration, step limit, and return-home intent without false positives", () => {
+    expect(parseTaskStopDirective("打开抖音刷视频 5 分钟后停止")).toEqual({
+      targetDurationSec: 300,
+      targetSteps: undefined,
+      returnHomeOnFinish: false,
+    });
+
+    expect(parseTaskStopDirective("执行 10 步后退出app返回到主页停止")).toEqual({
+      targetDurationSec: undefined,
+      targetSteps: 10,
+      returnHomeOnFinish: true,
+    });
+
+    expect(parseTaskStopDirective("运行 1.5 小时后自动返回桌面停止")).toEqual({
+      targetDurationSec: 5400,
+      targetSteps: undefined,
+      returnHomeOnFinish: true,
+    });
+
+    expect(parseTaskStopDirective("每条视频观看 5 秒，共刷 3 条后回到发现页继续")).toEqual({
+      targetDurationSec: undefined,
+      targetSteps: undefined,
+      returnHomeOnFinish: false,
+    });
+
+    expect(formatDurationLabel(45)).toBe("45秒");
+    expect(formatDurationLabel(150)).toBe("2分30秒");
+    expect(formatDurationLabel(3660)).toBe("1小时1分");
+  });
+
+  test("PhoneAgentRunner injects elapsed time and auto-returns home on step/duration stop or premature finish", async () => {
+    const keyevents: string[] = [];
+    const adb = new ADBController();
+    (adb as unknown as { runText: (args: string[]) => Promise<string> }).runText = async (args) => {
+      const cmd = args.join(" ");
+      if (cmd.includes("mWakefulness")) return "mWakefulness=Awake";
+      if (cmd.includes("wm size")) return "Physical size: 1080x2400";
+      if (cmd.includes("dumpsys activity activities")) return "topResumedActivity=ActivityRecord{1 u0 com.ss.android.ugc.aweme/.main.MainActivity}";
+      return "";
+    };
+    (adb as unknown as { dumpUiHierarchyXml: () => Promise<string> }).dumpUiHierarchyXml = async () => "";
+    (adb as unknown as { keyevent: (serial: string, key: string) => Promise<void> }).keyevent = async (_serial, key) => {
+      keyevents.push(key);
+    };
+
+    const seenUserTexts: string[] = [];
+    let callCount = 0;
+    const srv = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        callCount++;
+        const body = (await req.json()) as {
+          messages: Array<{ role: string; content: string | Array<{ type: string; text?: string }> }>;
+        };
+        const userMsg = body.messages.find((m) => m.role === "user");
+        const textPart = Array.isArray(userMsg?.content)
+          ? userMsg.content.find((c) => c.type === "text")?.text ?? ""
+          : String(userMsg?.content ?? "");
+        seenUserTexts.push(textPart);
+
+        return Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  thought: "继续刷下一条",
+                  action: "wait",
+                  duration_ms: 300,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    });
+
+    try {
+      const events: Array<{ type: string; message: string }> = [];
+      const png = await makePng(40, 80, 120);
+      const runner = new PhoneAgentRunner(
+        adb,
+        "dev-stop-directive",
+        "打开抖音执行 2 步后退出app返回到主页停止",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.2, maxSameScreen: 0 },
+        (ev) => {
+          events.push({ type: ev.type, message: ev.message });
+        },
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        false,
+      );
+      await runner.run();
+
+      expect(callCount).toBe(2);
+      expect(seenUserTexts[0]).toContain("已运行：");
+      expect(seenUserTexts[0]).toContain("第 1/2 步");
+      expect(seenUserTexts[1]).toContain("【收尾提醒】");
+      expect(keyevents).toContain("KEYCODE_HOME");
+      expect(events.some((e) => e.type === "finished" && e.message.includes("已自动返回桌面"))).toBe(true);
+      expect(events.some((e) => e.type === "interrupted")).toBe(false);
+    } finally {
+      srv.stop(true);
+    }
+  });
+});
+
+describe("agent memory system & non-collection collect guard", () => {
+  test("isCollectionTask hides collect action for non-collection tasks", () => {
+    expect(isCollectionTask("打开小红书刷露营视频并评论")).toBe(false);
+    expect(isCollectionTask("打开小红书搜索露营并采集帖子内容")).toBe(true);
+    expect(isCollectionTask("刷视频", [{ key: "title", label: "标题" }])).toBe(true);
+
+    const nonCollectPrompt = buildSystemPrompt(true, false, false);
+    expect(nonCollectPrompt).toContain("严禁输出 action=\"collect\"");
+    expect(nonCollectPrompt).not.toContain("- collect: 通用数据采集动作");
+
+    const collectPrompt = buildSystemPrompt(true, false, true);
+    expect(collectPrompt).toContain("- collect: 通用数据采集动作");
+  });
+
+  test("extractPostFingerprint and findMatchingMemory match duplicate posts and DB/routes persist memories", async () => {
+    const fp = extractPostFingerprint({
+      currentApp: "com.xingin.xhs/.index.v2.IndexActivityV2",
+      uiNodes: [
+        { id: 1, text: "户外老王", contentDesc: "", descendantText: "", resourceId: "com.xingin.xhs:id/author_name", className: "TextView", clickable: true, longClickable: false, scrollable: false, focusable: false, checked: false, password: false, bounds: { x1: 40, y1: 120, x2: 220, y2: 170 }, center: { x: 130, y: 145 }, normCenter: { nx: 120, ny: 145 } },
+        { id: 2, text: "周末去安吉露营真的太治愈了，推荐这几个免费营地", contentDesc: "", descendantText: "", resourceId: "com.xingin.xhs:id/title", className: "TextView", clickable: false, longClickable: false, scrollable: false, focusable: false, checked: false, password: false, bounds: { x1: 40, y1: 220, x2: 900, y2: 320 }, center: { x: 470, y: 270 }, normCenter: { nx: 470, ny: 270 } },
+        { id: 3, text: "说点什么...", contentDesc: "", descendantText: "", resourceId: "com.xingin.xhs:id/comment_et", className: "EditText", clickable: true, longClickable: false, scrollable: false, focusable: true, checked: false, password: false, bounds: { x1: 40, y1: 920, x2: 700, y2: 980 }, center: { x: 370, y: 950 }, normCenter: { nx: 370, ny: 950 } },
+      ],
+    });
+    expect(fp).not.toBeNull();
+    expect(fp?.appPackage).toBe("com.xingin.xhs");
+    expect(fp?.author).toBe("户外老王");
+    expect(fp?.title).toContain("周末去安吉露营");
+
+    const db = new AppDatabase(":memory:");
+    const saved = db.addAgentMemory({
+      serial: "dev-mem-1",
+      app_package: fp!.appPackage,
+      entity_key: fp!.entityKey,
+      title: fp!.title,
+      author: fp!.author,
+      action_kind: "commented",
+      content: "营地看起来很不错！",
+    });
+    expect(saved?.id).toBeGreaterThan(0);
+
+    const loaded = db.listAgentMemories({ serial: "dev-mem-1" });
+    expect(loaded.length).toBe(1);
+    expect(findMatchingMemory(loaded, fp, "commented")?.content).toBe("营地看起来很不错！");
+
+    const appInst = createApp(db);
+    const getRes = await appInst.handle(new Request("http://localhost/api/memories?serial=dev-mem-1"));
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as { memories: Array<{ title: string }> };
+    expect(getBody.memories.length).toBe(1);
+
+    const delRes = await appInst.handle(new Request("http://localhost/api/memories?serial=dev-mem-1", { method: "DELETE" }));
+    expect(delRes.status).toBe(200);
+    expect(db.listAgentMemories({ serial: "dev-mem-1" }).length).toBe(0);
+  });
+
+  test("PhoneAgentRunner blocks duplicate comment on the same post and ignores collect on non-collection task", async () => {
+    const inputTexts: string[] = [];
+    const adb = new ADBController();
+    (adb as unknown as { runText: (args: string[]) => Promise<string> }).runText = async (args) => {
+      const cmd = args.join(" ");
+      if (cmd.includes("mWakefulness")) return "mWakefulness=Awake";
+      if (cmd.includes("wm size")) return "Physical size: 1080x2400";
+      if (cmd.includes("dumpsys activity activities")) return "topResumedActivity=ActivityRecord{1 u0 com.xingin.xhs/.index.v2.IndexActivityV2}";
+      return "";
+    };
+    (adb as unknown as { dumpUiHierarchyXml: () => Promise<string> }).dumpUiHierarchyXml = async () =>
+      `<hierarchy rotation="0">
+        <node text="露营博主" resource-id="com.xingin.xhs:id/author_name" class="android.widget.TextView" bounds="[40,150][260,210]" />
+        <node text="江浙沪超美高山草甸露营攻略分享" resource-id="com.xingin.xhs:id/note_title" class="android.widget.TextView" bounds="[40,240][960,340]" />
+        <node text="发送" resource-id="com.xingin.xhs:id/send_btn" class="android.widget.TextView" clickable="true" bounds="[900,2180][1040,2260]" />
+      </hierarchy>`;
+    (adb as unknown as { inputText: (serial: string, text: string) => Promise<void> }).inputText = async (_s, text) => {
+      inputTexts.push(text);
+    };
+    (adb as unknown as { tap: () => Promise<void> }).tap = async () => {};
+
+    const recordedMemories: Array<{ title: string; content: string }> = [];
+    const seenUserTexts: string[] = [];
+    let stepNum = 0;
+    const srv = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        stepNum++;
+        const body = (await req.json()) as {
+          messages: Array<{ role: string; content: string | Array<{ type: string; text?: string }> }>;
+        };
+        const userMsg = body.messages.find((m) => m.role === "user");
+        const textPart = Array.isArray(userMsg?.content)
+          ? userMsg.content.find((c) => c.type === "text")?.text ?? ""
+          : String(userMsg?.content ?? "");
+        seenUserTexts.push(textPart);
+
+        if (stepNum === 1) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "准备在评论区留言", action: "type", text: "草甸好美", comment_used: true }) } }],
+          });
+        }
+        if (stepNum === 2) {
+          // Retry typing before clicking send: must NOT be blocked by Memory
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "上一步没输全，重新在评论区输入", action: "type", text: "草甸好美啊！", clear: true, comment_used: true }) } }],
+          });
+        }
+        if (stepNum === 3) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "点击发送按钮提交评论", action: "tap", element_id: 3 }) } }],
+          });
+        }
+        if (stepNum === 4) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "想顺手记录这篇文章", action: "collect", collected: { title: "江浙沪" } }) } }],
+          });
+        }
+        if (stepNum === 5) {
+          // Now it's already sent and committed -> must be blocked
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "再评论一句", action: "type", text: "再赞一个", comment_used: true }) } }],
+          });
+        }
+        return Response.json({
+          choices: [{ message: { content: JSON.stringify({ thought: "完成", action: "finish", reason: "done" }) } }],
+        });
+      },
+    });
+
+    try {
+      const events: Array<{ type: string; message: string }> = [];
+      const png = await makePng(40, 80, 120);
+      const runner = new PhoneAgentRunner(
+        adb,
+        "dev-mem-e2e",
+        "打开小红书刷露营攻略并评论，不要重复评论",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.2, maxSameScreen: 0 },
+        (ev) => events.push({ type: ev.type, message: ev.message }),
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        true,
+        {
+          onRecordMemory: (m) => recordedMemories.push({ title: m.title, content: m.content }),
+        },
+      );
+      await runner.run();
+
+      expect(inputTexts).toEqual(["草甸好美", "草甸好美啊！"]);
+      expect(recordedMemories.length).toBe(1);
+      expect(recordedMemories[0]?.title).toContain("江浙沪超美高山草甸露营攻略分享");
+      expect(recordedMemories[0]?.content).toBe("草甸好美啊！");
+      expect(seenUserTexts[3]).toContain("【Memory 防重警告】");
+      expect(seenUserTexts[4]).toContain("【Memory 已处理文章清单");
+      expect(events.some((e) => e.message.includes("当前非采集任务，已忽略 collect"))).toBe(true);
+      expect(events.some((e) => e.message.includes("Memory防重拦截"))).toBe(true);
+      expect(events.some((e) => e.type === "finished")).toBe(true);
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("extractPostFingerprint handles vertical video bottom author/caption and PhoneAgentRunner locks activePostContext across comment scroll", async () => {
+    const videoFp = extractPostFingerprint({
+      currentApp: "com.xingin.xhs/.detail.VideoDetailActivity",
+      uiNodes: [
+        { id: 1, text: "@露营小向导", contentDesc: "", descendantText: "", resourceId: "com.xingin.xhs:id/nick", className: "TextView", clickable: true, longClickable: false, scrollable: false, focusable: false, checked: false, password: false, bounds: { x1: 40, y1: 1850, x2: 300, y2: 1910 }, center: { x: 170, y: 1880 }, normCenter: { nx: 160, ny: 790 } },
+        { id: 2, text: "川西秘境星空露营vlog，夜晚零下五度太震撼了", contentDesc: "", descendantText: "", resourceId: "com.xingin.xhs:id/desc", className: "TextView", clickable: false, longClickable: false, scrollable: false, focusable: false, checked: false, password: false, bounds: { x1: 40, y1: 1930, x2: 860, y2: 2040 }, center: { x: 450, y: 1985 }, normCenter: { nx: 420, ny: 845 } },
+      ],
+    });
+    expect(videoFp?.author).toBe("露营小向导");
+    expect(videoFp?.title).toContain("川西秘境星空露营vlog");
+
+    let stepIdx = 0;
+    const adb = new ADBController();
+    (adb as unknown as { runText: (args: string[]) => Promise<string> }).runText = async (args) => {
+      const cmd = args.join(" ");
+      if (cmd.includes("mWakefulness")) return "mWakefulness=Awake";
+      if (cmd.includes("wm size")) return "Physical size: 1080x2400";
+      if (cmd.includes("dumpsys activity activities")) return "topResumedActivity=ActivityRecord{1 u0 com.xingin.xhs/.detail.NoteDetailActivity}";
+      return "";
+    };
+    (adb as unknown as { dumpUiHierarchyXml: () => Promise<string> }).dumpUiHierarchyXml = async () => {
+      if (stepIdx === 0) {
+        return `<hierarchy rotation="0">
+          <node text="山野阿杰" resource-id="com.xingin.xhs:id/author_name" class="android.widget.TextView" bounds="[40,140][220,190]" />
+          <node text="原帖标题：天目山周末轻装徒步露营路线" resource-id="com.xingin.xhs:id/note_title" class="android.widget.TextView" bounds="[40,220][960,310]" />
+          <node text="说点什么..." resource-id="com.xingin.xhs:id/comment_et" class="android.widget.EditText" bounds="[40,2180][640,2280]" />
+          <node text="关注" class="android.widget.TextView" bounds="[800,140][960,190]" />
+        </hierarchy>`;
+      }
+      // Scrolled into comments: original title/author are off-screen
+      return `<hierarchy rotation="0">
+        <node text="路人甲：这条路线新手能走吗？" resource-id="com.xingin.xhs:id/comment_item" class="android.widget.TextView" bounds="[40,400][800,480]" />
+        <node text="说点什么..." resource-id="com.xingin.xhs:id/comment_et" class="android.widget.EditText" bounds="[40,2180][640,2280]" />
+      </hierarchy>`;
+    };
+    (adb as unknown as { inputText: () => Promise<void> }).inputText = async () => {};
+
+    const recorded: Array<{ title: string; author: string }> = [];
+    const srv = Bun.serve({
+      port: 0,
+      async fetch() {
+        stepIdx++;
+        if (stepIdx === 1) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "上滑看评论区", action: "swipe", x: 500, y: 780, x2: 500, y2: 300 }) } }],
+          });
+        }
+        if (stepIdx === 2) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "发表评论", action: "type", text: "路线很友好！", submit: true, comment_used: true }) } }],
+          });
+        }
+        return Response.json({
+          choices: [{ message: { content: JSON.stringify({ thought: "完成", action: "finish", reason: "done" }) } }],
+        });
+      },
+    });
+
+    try {
+      const png = await makePng(40, 80, 120);
+      const runner = new PhoneAgentRunner(
+        adb,
+        "dev-ctx-lock",
+        "打开小红书推荐流评论笔记",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.2, maxSameScreen: 0 },
+        () => {},
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        true,
+        {
+          onRecordMemory: (m) => recorded.push({ title: m.title, author: m.author }),
+        },
+      );
+      await runner.run();
+
+      expect(recorded.length).toBe(1);
+      expect(recorded[0]?.title).toContain("天目山周末轻装徒步露营路线");
+      expect(recorded[0]?.author).toBe("山野阿杰");
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("extractPostFingerprint ignores EditText/comment placeholders and PhoneAgentRunner preserves post context across back from sub-panel", async () => {
+    const overlayFp = extractPostFingerprint({
+      currentApp: "com.xingin.xhs/.detail.NoteDetailActivity",
+      uiNodes: [
+        { id: 1, text: "留下你的想法吧", contentDesc: "", descendantText: "", resourceId: "com.xingin.xhs:id/input", className: "android.widget.EditText", clickable: true, longClickable: false, scrollable: false, focusable: true, checked: false, password: false, bounds: { x1: 40, y1: 1100, x2: 800, y2: 1200 }, center: { x: 420, y: 1150 }, normCenter: { nx: 390, ny: 480 } },
+        { id: 2, text: "发送", contentDesc: "", descendantText: "", resourceId: "com.xingin.xhs:id/send", className: "android.widget.TextView", clickable: true, longClickable: false, scrollable: false, focusable: false, checked: false, password: false, bounds: { x1: 840, y1: 1100, x2: 1020, y2: 1200 }, center: { x: 930, y: 1150 }, normCenter: { nx: 860, ny: 480 } },
+      ],
+    });
+    expect(overlayFp).toBeNull();
+
+    let stepIdx = 0;
+    const adb = new ADBController();
+    (adb as unknown as { runText: (args: string[]) => Promise<string> }).runText = async (args) => {
+      const cmd = args.join(" ");
+      if (cmd.includes("mWakefulness")) return "mWakefulness=Awake";
+      if (cmd.includes("wm size")) return "Physical size: 1080x2400";
+      if (cmd.includes("dumpsys activity activities")) return "topResumedActivity=ActivityRecord{1 u0 com.xingin.xhs/.detail.NoteDetailActivity}";
+      return "";
+    };
+    (adb as unknown as { dumpUiHierarchyXml: () => Promise<string> }).dumpUiHierarchyXml = async () => {
+      if (stepIdx === 0) {
+        return `<hierarchy rotation="0">
+          <node text="没招了" resource-id="com.xingin.xhs:id/author_name" class="android.widget.TextView" bounds="[40,140][220,190]" />
+          <node text="找了几个月都没找到实习，实习章要怎么办啊" resource-id="com.xingin.xhs:id/note_title" class="android.widget.TextView" bounds="[40,220][960,310]" />
+          <node text="说点什么..." resource-id="com.xingin.xhs:id/comment_et" class="android.widget.EditText" bounds="[40,2180][640,2280]" />
+          <node text="关注" class="android.widget.TextView" bounds="[800,140][960,190]" />
+        </hierarchy>`;
+      }
+      if (stepIdx === 1) {
+        // Product picker panel inside post
+        return `<hierarchy rotation="0">
+          <node text="本店商品" class="android.widget.TextView" bounds="[40,1200][300,1260]" />
+        </hierarchy>`;
+      }
+      // Back to comment input overlay
+      return `<hierarchy rotation="0">
+        <node text="留下你的想法吧" resource-id="com.xingin.xhs:id/comment_et" class="android.widget.EditText" bounds="[40,1100][800,1200]" />
+        <node text="发送" class="android.widget.TextView" bounds="[840,1100][1020,1200]" />
+      </hierarchy>`;
+    };
+    (adb as unknown as { inputText: () => Promise<void> }).inputText = async () => {};
+    (adb as unknown as { keyevent: () => Promise<void> }).keyevent = async () => {};
+
+    const recorded: Array<{ title: string; author: string }> = [];
+    const srv = Bun.serve({
+      port: 0,
+      async fetch() {
+        stepIdx++;
+        if (stepIdx === 1) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "打开商品面板", action: "tap", x: 500, y: 900 }) } }],
+          });
+        }
+        if (stepIdx === 2) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "关闭商品面板回到评论框", action: "back" }) } }],
+          });
+        }
+        if (stepIdx === 3) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "发表评论", action: "type", text: "同蹲一个路子", submit: true, comment_used: true }) } }],
+          });
+        }
+        return Response.json({
+          choices: [{ message: { content: JSON.stringify({ thought: "完成", action: "finish", reason: "done" }) } }],
+        });
+      },
+    });
+
+    try {
+      const png = await makePng(40, 80, 120);
+      const runner = new PhoneAgentRunner(
+        adb,
+        "dev-subpanel-back",
+        "小红书评论",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.2, maxSameScreen: 0 },
+        () => {},
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        true,
+        {
+          onRecordMemory: (m) => recorded.push({ title: m.title, author: m.author }),
+        },
+      );
+      await runner.run();
+
+      expect(recorded.length).toBe(1);
+      expect(recorded[0]?.title).toContain("找了几个月都没找到实习");
+      expect(recorded[0]?.author).toBe("没招了");
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("type action preserves attached product tag (#...) even when model sends clear=true", async () => {
+    let stepIdx = 0;
+    const inputCalls: Array<{ text: string; clear: boolean }> = [];
+    const tapCalls: Array<{ x: number; y: number }> = [];
+    const adb = new ADBController();
+    (adb as unknown as { runText: (args: string[]) => Promise<string> }).runText = async (args) => {
+      const cmd = args.join(" ");
+      if (cmd.includes("mWakefulness")) return "mWakefulness=Awake";
+      if (cmd.includes("wm size")) return "Physical size: 1080x2400";
+      if (cmd.includes("dumpsys activity activities")) return "topResumedActivity=ActivityRecord{1 u0 com.xingin.xhs/.detail.NoteDetailActivity}";
+      return "";
+    };
+    (adb as unknown as { dumpUiHierarchyXml: () => Promise<string> }).dumpUiHierarchyXml = async () => {
+      return `<hierarchy rotation="0">
+        <node text="#～哔业材料点折里～" resource-id="com.xingin.xhs:id/comment_et" class="android.widget.EditText" bounds="[40,1100][800,1200]" />
+        <node text="发送" class="android.widget.TextView" bounds="[840,1100][1020,1200]" />
+      </hierarchy>`;
+    };
+    (adb as unknown as { inputText: (serial: string, text: string, opts?: { clear?: boolean }) => Promise<void> }).inputText = async (_s, text, opts) => {
+      inputCalls.push({ text, clear: Boolean(opts?.clear) });
+    };
+    (adb as unknown as { tap: (serial: string, x: number, y: number) => Promise<void> }).tap = async (_s, x, y) => {
+      tapCalls.push({ x, y });
+    };
+
+    const srv = Bun.serve({
+      port: 0,
+      async fetch() {
+        stepIdx++;
+        if (stepIdx === 1) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "发表评论", action: "type", element_id: 1, text: "网上找要看天眼查", clear: true, comment_used: true }) } }],
+          });
+        }
+        return Response.json({
+          choices: [{ message: { content: JSON.stringify({ thought: "完成", action: "finish", reason: "done" }) } }],
+        });
+      },
+    });
+
+    try {
+      const png = await makePng(40, 80, 120);
+      const runner = new PhoneAgentRunner(
+        adb,
+        "dev-keep-product-tag",
+        "小红书评论",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.2, maxSameScreen: 0 },
+        () => {},
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        true,
+      );
+      await runner.run();
+
+      expect(inputCalls).toEqual([{ text: "网上找要看天眼查", clear: false }]);
+      expect(tapCalls.length).toBe(0);
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("agent_memories isolates posts by account_id in DB and routes", async () => {
+    const db = new AppDatabase(":memory:");
+    db.addAgentMemory({
+      serial: "dev-acc-1",
+      account_id: "xhs_1001",
+      app_package: "com.xingin.xhs",
+      entity_key: "com.xingin.xhs::campingguide::authora",
+      title: "安吉免费露营地攻略",
+      author: "AuthorA",
+      action_kind: "commented",
+      content: "账号1的评论",
+    });
+    db.addAgentMemory({
+      serial: "dev-acc-1",
+      account_id: "xhs_1002",
+      app_package: "com.xingin.xhs",
+      entity_key: "com.xingin.xhs::campingguide::authora",
+      title: "安吉免费露营地攻略",
+      author: "AuthorA",
+      action_kind: "commented",
+      content: "账号2的评论",
+    });
+
+    const acc1Memories = db.listAgentMemories({ serial: "dev-acc-1", accountId: "xhs_1001" });
+    const acc2Memories = db.listAgentMemories({ serial: "dev-acc-1", accountId: "xhs_1002" });
+    const defaultMemories = db.listAgentMemories({ serial: "dev-acc-1", accountId: "" });
+    expect(acc1Memories.length).toBe(1);
+    expect(acc1Memories[0]?.content).toBe("账号1的评论");
+    expect(acc2Memories.length).toBe(1);
+    expect(acc2Memories[0]?.content).toBe("账号2的评论");
+    expect(defaultMemories.length).toBe(0);
+
+    const appInst = createApp(db);
+    const getAcc1 = await appInst.handle(new Request("http://localhost/api/memories?serial=dev-acc-1&account_id=xhs_1001"));
+    expect(getAcc1.status).toBe(200);
+    const body1 = (await getAcc1.json()) as { memories: Array<{ account_id: string; content: string }> };
+    expect(body1.memories.length).toBe(1);
+    expect(body1.memories[0]?.account_id).toBe("xhs_1001");
+
+    const delAcc1 = await appInst.handle(
+      new Request("http://localhost/api/memories?serial=dev-acc-1&account_id=xhs_1001", { method: "DELETE" }),
+    );
+    expect(delAcc1.status).toBe(200);
+    expect(db.listAgentMemories({ serial: "dev-acc-1", accountId: "xhs_1001" }).length).toBe(0);
+    expect(db.listAgentMemories({ serial: "dev-acc-1", accountId: "xhs_1002" }).length).toBe(1);
+  });
+
+  test("extractAccountIdFromUi extracts own profile ID and ignores third-party profiles", () => {
+    const ownId = extractAccountIdFromUi("com.xingin.xhs/.index.v2.IndexActivityV2", [
+      { id: 1, text: "编辑资料", contentDesc: "", descendantText: "", resourceId: "", className: "TextView", clickable: true, longClickable: false, scrollable: false, focusable: false, checked: false, password: false, bounds: { x1: 100, y1: 300, x2: 300, y2: 360 }, center: { x: 200, y: 330 }, normCenter: { nx: 200, ny: 330 } },
+      { id: 2, text: "小红书号：95271234", contentDesc: "", descendantText: "", resourceId: "", className: "TextView", clickable: false, longClickable: false, scrollable: false, focusable: false, checked: false, password: false, bounds: { x1: 100, y1: 200, x2: 400, y2: 240 }, center: { x: 250, y: 220 }, normCenter: { nx: 250, ny: 220 } },
+    ]);
+    expect(ownId).toBe("95271234");
+
+    const otherId = extractAccountIdFromUi("com.xingin.xhs/.profile.OtherUserActivity", [
+      { id: 1, text: "关注", contentDesc: "", descendantText: "", resourceId: "", className: "TextView", clickable: true, longClickable: false, scrollable: false, focusable: false, checked: false, password: false, bounds: { x1: 100, y1: 300, x2: 300, y2: 360 }, center: { x: 200, y: 330 }, normCenter: { nx: 200, ny: 330 } },
+      { id: 2, text: "发私信", contentDesc: "", descendantText: "", resourceId: "", className: "TextView", clickable: true, longClickable: false, scrollable: false, focusable: false, checked: false, password: false, bounds: { x1: 320, y1: 300, x2: 500, y2: 360 }, center: { x: 410, y: 330 }, normCenter: { nx: 410, ny: 330 } },
+      { id: 3, text: "小红书号：88888888", contentDesc: "", descendantText: "", resourceId: "", className: "TextView", clickable: false, longClickable: false, scrollable: false, focusable: false, checked: false, password: false, bounds: { x1: 100, y1: 200, x2: 400, y2: 240 }, center: { x: 250, y: 220 }, normCenter: { nx: 250, ny: 220 } },
+    ]);
+    expect(otherId).toBe("");
+  });
+
+  test("PhoneAgentRunner auto-binds account_id from UI and does not skip posts commented by another account", async () => {
+    const db = new AppDatabase(":memory:");
+    const fp = extractPostFingerprint({
+      currentApp: "com.xingin.xhs/.index.v2.IndexActivityV2",
+      hintTitle: "周末露营好去处",
+      hintAuthor: "露营达人",
+    })!;
+    // Account A already commented on this post
+    db.addAgentMemory({
+      serial: "dev-switch-acc",
+      account_id: "acc_A",
+      app_package: fp.appPackage,
+      entity_key: fp.entityKey,
+      title: fp.title,
+      author: fp.author,
+      action_kind: "commented",
+      content: "A号评过啦",
+    });
+
+    let stepIdx = 0;
+    const inputTexts: string[] = [];
+    const adb = new ADBController();
+    (adb as unknown as { runText: (args: string[]) => Promise<string> }).runText = async (args) => {
+      const cmd = args.join(" ");
+      if (cmd.includes("mWakefulness")) return "mWakefulness=Awake";
+      if (cmd.includes("wm size")) return "Physical size: 1080x2400";
+      if (cmd.includes("dumpsys activity activities")) return "topResumedActivity=ActivityRecord{1 u0 com.xingin.xhs/.index.v2.IndexActivityV2}";
+      return "";
+    };
+    (adb as unknown as { dumpUiHierarchyXml: () => Promise<string> }).dumpUiHierarchyXml = async () => {
+      if (stepIdx === 0) {
+        // Step 1: on home feed before visiting personal profile
+        return `<hierarchy rotation="0">
+          <node text="我" class="android.widget.TextView" clickable="true" bounds="[860,2260][1040,2360]" />
+        </hierarchy>`;
+      }
+      if (stepIdx === 1) {
+        // Step 2: on personal profile page showing account B's ID
+        return `<hierarchy rotation="0">
+          <node text="编辑资料" class="android.widget.TextView" clickable="true" bounds="[40,300][260,360]" />
+          <node text="小红书号：acc_B" class="android.widget.TextView" bounds="[40,200][400,260]" />
+        </hierarchy>`;
+      }
+      // Step 3+: on post detail page
+      return `<hierarchy rotation="0">
+        <node text="露营达人" resource-id="com.xingin.xhs:id/author_name" class="android.widget.TextView" bounds="[40,150][260,210]" />
+        <node text="周末露营好去处" resource-id="com.xingin.xhs:id/note_title" class="android.widget.TextView" bounds="[40,240][960,340]" />
+        <node text="说点什么..." resource-id="com.xingin.xhs:id/comment_et" class="android.widget.EditText" bounds="[40,2180][800,2260]" />
+      </hierarchy>`;
+    };
+    (adb as unknown as { inputText: (serial: string, text: string) => Promise<void> }).inputText = async (_s, text) => {
+      inputTexts.push(text);
+    };
+    (adb as unknown as { tap: () => Promise<void> }).tap = async () => {};
+
+    const seenUserTexts: string[] = [];
+    const srv = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }> };
+        const userMsg = body.messages.find((m) => m.role === "user");
+        seenUserTexts.push(userMsg?.content.find((c) => c.type === "text")?.text ?? "");
+        stepIdx++;
+        if (stepIdx === 1) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "去我页绑定账号", action: "tap", element_id: 1 }) } }],
+          });
+        }
+        if (stepIdx === 2) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "去帖子页", action: "tap", element_id: 1 }) } }],
+          });
+        }
+        if (stepIdx === 3) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "评论", action: "type", element_id: 3, text: "B号新评论", submit: true, post_title: "周末露营好去处", author: "露营达人" }) } }],
+          });
+        }
+        return Response.json({
+          choices: [{ message: { content: JSON.stringify({ thought: "完成", action: "finish", reason: "done" }) } }],
+        });
+      },
+    });
+
+    try {
+      const png = await makePng(40, 80, 120);
+      const runner = new PhoneAgentRunner(
+        adb,
+        "dev-switch-acc",
+        "打开小红书给露营帖子发评论",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.2, maxSameScreen: 0 },
+        () => {},
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        true,
+        {
+          initialMemories: db.listAgentMemories({ serial: "dev-switch-acc", accountId: "" }),
+          loadMemoriesForAccount: (accId) => db.listAgentMemories({ serial: "dev-switch-acc", accountId: accId }),
+          onRecordMemory: (mem) => {
+            db.addAgentMemory(mem);
+          },
+        },
+      );
+      await runner.run();
+
+      // Step 1 (before account_id detected) must instruct model to bind account_id first;
+      // Step 2 (after acc_B detected) must clear that forced prompt and NOT skip post commented by acc_A.
+      expect(seenUserTexts[0]).toContain("【强制动作：先绑定当前账号 ID】");
+      expect(seenUserTexts[1]).not.toContain("【强制动作：先绑定当前账号 ID】");
+      expect(inputTexts).toEqual(["B号新评论"]);
+      expect(seenUserTexts[2]).not.toContain("【Memory 防重警告】");
+      const accBMemories = db.listAgentMemories({ serial: "dev-switch-acc", accountId: "acc_B" });
+      expect(accBMemories.length).toBe(1);
+      expect(accBMemories[0]?.content).toBe("B号新评论");
+      expect(db.listAgentMemories({ serial: "dev-switch-acc", accountId: "acc_A" }).length).toBe(1);
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("POST /api/memories/bind migrates unassigned memories to target account_id without duplicate conflicts", async () => {
+    const db = new AppDatabase(":memory:");
+    db.addAgentMemory({
+      serial: "dev-bind-1",
+      account_id: "",
+      app_package: "com.xingin.xhs",
+      entity_key: "com.xingin.xhs::oldpost1::author1",
+      title: "历史文章1",
+      author: "Author1",
+      action_kind: "commented",
+      content: "旧评论1",
+    });
+    db.addAgentMemory({
+      serial: "dev-bind-1",
+      account_id: "",
+      app_package: "com.xingin.xhs",
+      entity_key: "com.xingin.xhs::shared::author2",
+      title: "冲突文章",
+      author: "Author2",
+      action_kind: "commented",
+      content: "旧冲突评论",
+    });
+    db.addAgentMemory({
+      serial: "dev-bind-1",
+      account_id: "xhs_main",
+      app_package: "com.xingin.xhs",
+      entity_key: "com.xingin.xhs::shared::author2",
+      title: "冲突文章",
+      author: "Author2",
+      action_kind: "commented",
+      content: "新主号评论",
+    });
+
+    const appInst = createApp(db);
+    const bindRes = await appInst.handle(
+      new Request("http://localhost/api/memories/bind", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ account_id: "xhs_main", serial: "dev-bind-1" }),
+      }),
+    );
+    expect(bindRes.status).toBe(200);
+    const bindBody = (await bindRes.json()) as { updated: number };
+    expect(bindBody.updated).toBe(1);
+    expect(db.listAgentMemories({ serial: "dev-bind-1", accountId: "" }).length).toBe(0);
+    const mainMemories = db.listAgentMemories({ serial: "dev-bind-1", accountId: "xhs_main" });
+    expect(mainMemories.length).toBe(2);
+    expect(mainMemories.find((m) => m.title === "冲突文章")?.content).toBe("新主号评论");
+  });
+
+  test("PhoneAgentRunner skips dedup, forced account binding, and memory recording when memoryEnabled is false", async () => {
+    const inputTexts: string[] = [];
+    const recorded: unknown[] = [];
+    const adb = new ADBController();
+    (adb as unknown as { runText: (args: string[]) => Promise<string> }).runText = async (args) => {
+      const cmd = args.join(" ");
+      if (cmd.includes("mWakefulness")) return "mWakefulness=Awake";
+      if (cmd.includes("wm size")) return "Physical size: 1080x2400";
+      if (cmd.includes("dumpsys activity activities")) return "topResumedActivity=ActivityRecord{1 u0 com.xingin.xhs/.index.v2.IndexActivityV2}";
+      return "";
+    };
+    (adb as unknown as { dumpUiHierarchyXml: () => Promise<string> }).dumpUiHierarchyXml = async () =>
+      `<hierarchy rotation="0">
+        <node text="露营博主" resource-id="com.xingin.xhs:id/author_name" class="android.widget.TextView" bounds="[40,150][260,210]" />
+        <node text="同一篇露营帖子" resource-id="com.xingin.xhs:id/note_title" class="android.widget.TextView" bounds="[40,240][960,340]" />
+        <node text="说点什么..." resource-id="com.xingin.xhs:id/comment_et" class="android.widget.EditText" bounds="[40,2180][800,2260]" />
+      </hierarchy>`;
+    (adb as unknown as { inputText: (serial: string, text: string) => Promise<void> }).inputText = async (_s, text) => {
+      inputTexts.push(text);
+    };
+    (adb as unknown as { tap: () => Promise<void> }).tap = async () => {};
+
+    let stepIdx = 0;
+    const seenUserTexts: string[] = [];
+    const srv = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }> };
+        const userMsg = body.messages.find((m) => m.role === "user");
+        seenUserTexts.push(userMsg?.content.find((c) => c.type === "text")?.text ?? "");
+        stepIdx++;
+        if (stepIdx === 1) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "评论", action: "type", element_id: 3, text: "未开启防重的评论", submit: true, post_title: "同一篇露营帖子", author: "露营博主" }) } }],
+          });
+        }
+        return Response.json({
+          choices: [{ message: { content: JSON.stringify({ thought: "完成", action: "finish", reason: "done" }) } }],
+        });
+      },
+    });
+
+    try {
+      const png = await makePng(40, 80, 120);
+      const fp = extractPostFingerprint({
+        currentApp: "com.xingin.xhs/.index.v2.IndexActivityV2",
+        hintTitle: "同一篇露营帖子",
+        hintAuthor: "露营博主",
+      })!;
+      const runner = new PhoneAgentRunner(
+        adb,
+        "dev-mem-off",
+        "打开小红书发一条评论",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.2, maxSameScreen: 0 },
+        () => {},
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        true,
+        {
+          memoryEnabled: false,
+          initialMemories: [
+            {
+              serial: "dev-mem-off",
+              account_id: "",
+              app_package: fp.appPackage,
+              entity_key: fp.entityKey,
+              title: fp.title,
+              author: fp.author,
+              action_kind: "commented",
+              content: "旧评论",
+              created_at: new Date().toISOString(),
+            },
+          ],
+          onRecordMemory: (mem) => recorded.push(mem),
+        },
+      );
+      await runner.run();
+
+      expect(seenUserTexts[0]).not.toContain("【强制动作：先绑定当前账号 ID】");
+      expect(seenUserTexts[0]).not.toContain("【Memory 防重警告】");
+      expect(seenUserTexts[0]).not.toContain("【Memory 已处理文章清单");
+      expect(inputTexts).toEqual(["未开启防重的评论"]);
+      expect(recorded.length).toBe(0);
+    } finally {
+      srv.stop(true);
+    }
+  });
+});
+
+describe("auto switch ADBKeyBoard on agent control", () => {
+  test("ADBController.switchToAdbKeyboard switches IME and restorePreviousIme restores original IME", async () => {
+    const { ADBController } = await import("../src/adb/controller");
+    const ctrl = new ADBController();
+    let currentIme = "com.sohu.inputmethod.sogou/.SogouIME";
+    const imeSetCalls: string[] = [];
+
+    (ctrl as unknown as { runText: (args: string[], serial?: string) => Promise<string> }).runText = async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("ime list")) return "com.sohu.inputmethod.sogou/.SogouIME\ncom.android.adbkeyboard/.AdbIME\n";
+      if (joined.includes("default_input_method")) return `${currentIme}\n`;
+      if (joined.startsWith("shell ime set ")) {
+        currentIme = args[3] ?? currentIme;
+        imeSetCalls.push(currentIme);
+        return "";
+      }
+      if (joined.includes("---RCV---")) {
+        return `mCurId=${currentIme}\ncom.android.adbkeyboard.AdbIME\n---RCV---\nADB_INPUT_B64\n`;
+      }
+      return "";
+    };
+
+    const res = await ctrl.switchToAdbKeyboard("dev-ime");
+    expect(res.switched).toBe(true);
+    expect(res.previousIme).toBe("com.sohu.inputmethod.sogou/.SogouIME");
+    expect(imeSetCalls).toEqual(["com.android.adbkeyboard/.AdbIME"]);
+
+    await ctrl.restorePreviousIme("dev-ime");
+    expect(imeSetCalls).toEqual(["com.android.adbkeyboard/.AdbIME", "com.sohu.inputmethod.sogou/.SogouIME"]);
+  });
+
+  test("PhoneAgentRunner.run() switches to ADBKeyBoard on start, restores on finish, and tolerates switch failure", async () => {
+    const srv = Bun.serve({
+      port: 0,
+      fetch: () =>
+        Response.json({
+          choices: [{ message: { content: JSON.stringify({ thought: "完成", action: "finish", reason: "ok" }) } }],
+        }),
+    });
+
+    try {
+      const png = await makePng(30, 60, 90);
+      const callOrder: string[] = [];
+      const events: string[] = [];
+
+      const adbOk = {
+        getScreenSize: async () => ({ width: 1080, height: 2400 }),
+        getCurrentApp: async () => "com.android.settings",
+        dumpUiHierarchyXml: async () => "",
+        screenshotBytes: async () => png,
+        isScreenAwake: async () => true,
+        switchToAdbKeyboard: async () => {
+          callOrder.push("switch");
+          return { switched: true, previousIme: "com.google.android.inputmethod.latin/.LatinIME" };
+        },
+        restorePreviousIme: async () => {
+          callOrder.push("restore");
+        },
+      } as unknown as ADBController;
+
+      const runner1 = new PhoneAgentRunner(
+        adbOk,
+        "dev-ime-1",
+        "检查设置",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.05 },
+        (ev) => events.push(ev.message),
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        false,
+      );
+      await runner1.run();
+      expect(callOrder).toEqual(["switch", "restore"]);
+      expect(events.some((m) => m.includes("已自动切换为 ADBKeyBoard 输入法"))).toBe(true);
+
+      // Failure during switchToAdbKeyboard should warn and still complete the run
+      const warnEvents: string[] = [];
+      let restoredOnErr = false;
+      const adbErr = {
+        getScreenSize: async () => ({ width: 1080, height: 2400 }),
+        getCurrentApp: async () => "com.android.settings",
+        dumpUiHierarchyXml: async () => "",
+        screenshotBytes: async () => png,
+        isScreenAwake: async () => true,
+        switchToAdbKeyboard: async () => {
+          throw new Error("install blocked");
+        },
+        restorePreviousIme: async () => {
+          restoredOnErr = true;
+        },
+      } as unknown as ADBController;
+
+      const runner2 = new PhoneAgentRunner(
+        adbErr,
+        "dev-ime-2",
+        "检查设置",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.05 },
+        (ev) => warnEvents.push(`${ev.type}:${ev.message}`),
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        false,
+      );
+      await runner2.run();
+      expect(restoredOnErr).toBe(true);
+      expect(warnEvents.some((m) => m.includes("自动切换 ADBKeyBoard 输入法失败"))).toBe(true);
+      expect(warnEvents.some((m) => m.startsWith("finished:"))).toBe(true);
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("tapping non-send buttons like 添加(1) with future-tense thought does not prematurely commit Memory", async () => {
+    let stepIdx = 0;
+    const adb = new ADBController();
+    (adb as unknown as { runText: (args: string[]) => Promise<string> }).runText = async (args) => {
+      const cmd = args.join(" ");
+      if (cmd.includes("mWakefulness")) return "mWakefulness=Awake";
+      if (cmd.includes("wm size")) return "Physical size: 1080x2400";
+      if (cmd.includes("dumpsys activity activities")) return "topResumedActivity=ActivityRecord{1 u0 com.xingin.xhs/.detail.NoteDetailActivity}";
+      return "";
+    };
+    (adb as unknown as { dumpUiHierarchyXml: () => Promise<string> }).dumpUiHierarchyXml = async () => {
+      if (stepIdx === 0) {
+        return `<hierarchy rotation="0">
+          <node text="小雪学姐" resource-id="com.xingin.xhs:id/author_name" class="android.widget.TextView" bounds="[40,140][220,190]" />
+          <node text="提前确认实习单位可加盖有效公章" resource-id="com.xingin.xhs:id/note_title" class="android.widget.TextView" bounds="[40,220][960,310]" />
+          <node text="说点什么..." resource-id="com.xingin.xhs:id/comment_et" class="android.widget.EditText" bounds="[40,2180][640,2280]" />
+          <node text="关注" class="android.widget.TextView" bounds="[800,140][960,190]" />
+        </hierarchy>`;
+      }
+      if (stepIdx === 1) {
+        return `<hierarchy rotation="0">
+          <node text="添加(1)" class="android.widget.TextView" bounds="[700,2100][980,2200]" />
+        </hierarchy>`;
+      }
+      return `<hierarchy rotation="0">
+        <node text="~ 毕业材料点折里 ~" resource-id="com.xingin.xhs:id/comment_et" class="android.widget.EditText" bounds="[40,1100][800,1200]" />
+        <node text="发送" class="android.widget.TextView" bounds="[840,1100][1020,1200]" />
+      </hierarchy>`;
+    };
+    (adb as unknown as { tap: () => Promise<void> }).tap = async () => {};
+
+    const recorded: Array<{ title: string; author: string; content: string }> = [];
+    const srv = Bun.serve({
+      port: 0,
+      async fetch() {
+        stepIdx++;
+        if (stepIdx === 1) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "点击添加(1)挂载商品，然后点击发送", action: "tap", element_id: 1 }) } }],
+          });
+        }
+        if (stepIdx === 2) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "关闭面板后再点击发送", action: "tap", x: 500, y: 300 }) } }],
+          });
+        }
+        if (stepIdx === 3) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify({ thought: "点击发送按钮", action: "tap", element_id: 2 }) } }],
+          });
+        }
+        return Response.json({
+          choices: [{ message: { content: JSON.stringify({ thought: "完成", action: "finish", reason: "done" }) } }],
+        });
+      },
+    });
+
+    try {
+      const png = await makePng(40, 80, 120);
+      const runner = new PhoneAgentRunner(
+        adb,
+        "dev-no-premature-commit",
+        "小红书评论",
+        "sk-test",
+        `http://127.0.0.1:${srv.port}/v1`,
+        "gpt-4o",
+        { ...DEFAULT_SAFETY_CONFIG, stepDelaySec: 0.2, maxSameScreen: 0 },
+        () => {},
+        undefined,
+        undefined,
+        async () => ({ bytes: png, source: "screencap" }),
+        true,
+        {
+          onRecordMemory: (m) => recorded.push({ title: m.title, author: m.author, content: m.content }),
+        },
+      );
+      await runner.run();
+
+      expect(recorded.length).toBe(1);
+      expect(recorded[0]?.author).toBe("小雪学姐");
+      expect(recorded[0]?.content).toBe("[商品评论]");
+    } finally {
+      srv.stop(true);
+    }
   });
 });

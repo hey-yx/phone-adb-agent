@@ -134,10 +134,16 @@ export class RunRecorder {
   private lastConfigPacket: Uint8Array | null = null;
   private isHevc = false;
   private videoSeeded = false;
+  private awaitingReconnectKeyframe = false;
+  private muxerWidth = 0;
+  private muxerHeight = 0;
+  private muxerIsHevc = false;
   private videoOffsetMs = 0;
   private width = 0;
   private height = 0;
   private pendingPackets: VideoPacketEvent[] = [];
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private capturingStart = false;
 
   private currentRound = 1;
   private currentStep = 0;
@@ -178,28 +184,53 @@ export class RunRecorder {
   }
 
   private async startVideoCapture(): Promise<void> {
-    if (this.stopped || !this.recordingsDir) return;
+    if (this.stopped || this.ffmpegFailed || !this.recordingsDir || this.capturingStart) return;
+    this.capturingStart = true;
     try {
       const env = await this.scrcpy.detectEnv();
-      if (this.stopped || !env.available || !env.ffmpegPath) return;
+      if (this.stopped || this.ffmpegFailed || !env.available || !env.ffmpegPath) return;
 
       const unsub = await this.scrcpy.subscribeVideoPackets(
         this.serial,
         (ev) => this.onVideoPacket(ev, env.ffmpegPath),
         () => {
-          // Stream closed mid-run; keep whatever was recorded so far.
+          // Stream closed mid-run (e.g. client reconnect or USB glitch); re-subscribe to keep recording.
+          this.unsubVideo = null;
+          if (this.stopped || this.ffmpegFailed) return;
+          if (this.videoSeeded) {
+            this.awaitingReconnectKeyframe = true;
+            this.lastConfigPacket = null;
+          }
+          this.scheduleVideoReconnect();
         },
-        { maxSize: 900, maxFps: 30 },
+        { reuseExisting: true },
       );
 
-      if (this.stopped) {
+      if (this.stopped || this.ffmpegFailed) {
         unsub?.();
+        return;
+      }
+      if (!unsub) {
+        this.scheduleVideoReconnect(1000);
         return;
       }
       this.unsubVideo = unsub;
     } catch {
       // Video capture is best-effort; touch trace continues regardless.
+      if (!this.stopped && !this.ffmpegFailed) {
+        this.scheduleVideoReconnect(1000);
+      }
+    } finally {
+      this.capturingStart = false;
     }
+  }
+
+  private scheduleVideoReconnect(delayMs = 350): void {
+    if (this.stopped || this.ffmpegFailed || this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.startVideoCapture();
+    }, delayMs);
   }
 
   private onVideoPacket(ev: VideoPacketEvent, ffmpegPath: string): void {
@@ -222,10 +253,42 @@ export class RunRecorder {
       }
       this.videoOffsetMs = Math.max(0, Date.now() - this.startedAtMs);
       this.videoSeeded = true;
+      this.muxerWidth = ev.width;
+      this.muxerHeight = ev.height;
+      this.muxerIsHevc = ev.isHevc;
       this.pendingPackets.push(ev);
       if (!this.ffmpegProc && !this.ffmpegStarting) {
         void this.spawnFfmpegMuxer(ffmpegPath);
       }
+      return;
+    }
+
+    if (this.awaitingReconnectKeyframe) {
+      if (!this.lastConfigPacket || !ev.packet.isKey) {
+        return;
+      }
+      const dimsChanged =
+        this.muxerWidth > 0 &&
+        ev.width > 0 &&
+        (ev.width !== this.muxerWidth || ev.height !== this.muxerHeight);
+      if (ev.isHevc !== this.muxerIsHevc || dimsChanged) {
+        // Resolution or codec changed mid-run; stop muxing rather than corrupting the MP4 stream.
+        this.ffmpegFailed = true;
+        try {
+          this.unsubVideo?.();
+        } catch {
+          // ignore
+        }
+        this.unsubVideo = null;
+        return;
+      }
+      this.awaitingReconnectKeyframe = false;
+      if (this.ffmpegStarting) {
+        this.pendingPackets.push(ev);
+        return;
+      }
+      this.writeFfmpegPayload(this.lastConfigPacket);
+      this.writeFfmpegPayload(ev.packet.payload);
       return;
     }
 
@@ -270,6 +333,13 @@ export class RunRecorder {
       );
       this.ffmpegProc = proc;
       this.ffmpegStarting = false;
+      void proc.exited
+        .then(() => {
+          if (!this.stopped && this.ffmpegProc === proc) {
+            this.ffmpegFailed = true;
+          }
+        })
+        .catch(() => {});
 
       if (this.lastConfigPacket) {
         this.writeFfmpegPayload(this.lastConfigPacket);
@@ -371,6 +441,10 @@ export class RunRecorder {
       };
     }
     this.stopped = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const endedAtMs = Date.now();
     const durationMs = Math.max(0, endedAtMs - this.startedAtMs);
 

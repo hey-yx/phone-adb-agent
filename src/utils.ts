@@ -68,16 +68,18 @@ export function resolveModelCredentials(input: {
   }
 
   const lowerUrl = baseUrl.toLowerCase();
-  const envFallback = lowerUrl.includes("bigmodel.cn")
-    ? process.env.ZHIPU_API_KEY ||
-      process.env.BIGMODEL_API_KEY ||
-      process.env.ZHIPUAI_API_KEY ||
-      process.env.OPENAI_API_KEY ||
-      process.env.DASHSCOPE_API_KEY ||
-      ""
-    : process.env.VLM_API_KEY || process.env.DASHSCOPE_API_KEY || process.env.OPENAI_API_KEY || "";
+  const isLoopback = isLoopbackUrl(baseUrl);
+  const envFallback = isLoopback
+    ? process.env.VLM_API_KEY || ""
+    : lowerUrl.includes("bigmodel.cn")
+      ? process.env.ZHIPU_API_KEY || process.env.BIGMODEL_API_KEY || process.env.ZHIPUAI_API_KEY || ""
+      : lowerUrl.includes("dashscope") || lowerUrl.includes("aliyuncs.com")
+        ? process.env.DASHSCOPE_API_KEY || process.env.VLM_API_KEY || ""
+        : lowerUrl.includes("volces.com")
+          ? process.env.ARK_API_KEY || process.env.VOLCENGINE_API_KEY || process.env.VLM_API_KEY || ""
+          : process.env.VLM_API_KEY || process.env.OPENAI_API_KEY || "";
 
-  const apiKey = input.api_key.trim() || envFallback || (isLoopbackUrl(baseUrl) ? "local" : "");
+  const apiKey = input.api_key.trim() || envFallback || (isLoopback ? "local" : "");
   if (!apiKey) {
     return { ok: false, detail: "请填写模型 API Key（或设置环境变量 DASHSCOPE_API_KEY / OPENAI_API_KEY）。" };
   }

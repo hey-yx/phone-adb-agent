@@ -2,7 +2,20 @@ export type TabId = "console" | "devices" | "templates" | "history" | "settings"
 export type LoopMode = "once" | "count" | "infinite";
 export type CommentMode = "ai_only" | "library_only" | "hybrid";
 export type TraceFilter = "all" | "step" | "alert";
-export type HistorySubTab = "stats" | "collected" | "runs" | "devices" | "telemetry";
+export type HistorySubTab = "stats" | "collected" | "runs" | "devices" | "memories" | "telemetry";
+
+export interface AgentMemoryRecord {
+  id: number;
+  serial: string;
+  account_id: string;
+  app_package: string;
+  entity_key: string;
+  title: string;
+  author: string;
+  action_kind: string;
+  content: string;
+  created_at: string;
+}
 export type TemplatesSubTab = "tasks" | "collect" | "personas" | "profile";
 export type HistoryRunFilter = "all" | "finished" | "interrupted";
 export type ReasoningEffortLevel = "" | "none" | "low" | "medium" | "high";
@@ -153,6 +166,7 @@ export interface DiscoveredModelOption {
   vision_confidence: "verified" | "inferred" | "unknown";
   reasoning?: boolean;
   free?: boolean;
+  price_label?: string;
   owned_by?: string;
 }
 
@@ -487,6 +501,7 @@ export interface PreferencesState {
   model: string;
   baseUrl: string;
   apiKey: string;
+  apiKeysByProvider: Record<string, string>;
   maxSteps: string;
   maxDuration: string;
   maxSameScreen: string;
@@ -501,6 +516,10 @@ export interface PreferencesState {
   useUiTree: boolean;
   vlmMaxSide: string;
   appUserId: string;
+  memoryEnabled: boolean;
+  hybridMode: boolean;
+  autoPushCommentImage: boolean;
+  accountId: string;
   reasoningEffort: ReasoningEffortLevel;
   personaId: string;
   libraryId: string;

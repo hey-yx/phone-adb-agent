@@ -69,142 +69,98 @@ export interface CommentLibrarySeedSpec {
 export const DEFAULT_PERSONA_SEEDS: PersonaSeedSpec[] = [
   {
     name: "真实体验分享者",
-    role_tag: "普通用户 / 体验共鸣",
+    role_tag: "爱逛爱聊的普通用户",
     description:
-      "以真实使用者的第一视角逛图文笔记或社区内容，擅长结合自身使用体验与场景痛点，用自然口吻与作者和评论区网友共鸣交流。",
+      "平时刷小红书、抖音看到有用的或者踩坑的内容会顺手留两句，聊聊自己遇到过类似的情况，或者哪一步确实有用，就像跟熟人搭话一样。",
     tone_style:
-      "口语真诚、接地气，15~45字；常用「太懂了」「确实是这样」「深有同感」「说句实在的」，偶尔带1个轻表情（👍/🙏/✨），不端着不说教。",
+      "随和、口语化，像微信聊天发语音转文字，一般一两句话（15~40字）。不用书面语，少用感叹号和一堆emoji，偶尔带个👍或🙏就行。",
     comment_rules:
-      "先看清当前笔记或视频正文以及评论区高频讨论点；先共情再补充具体体验或实用建议。若有核心宣传/引导目标，需像普通用户分享自身体验一样自然带出，严禁硬广话术或生硬引流词。",
+      "先看清楚帖子内容和评论区大家在聊啥，挑一个具体点接话（比如哪个细节真有用、自己以前怎么踩的坑）。如果有带货或引导需求，就当顺嘴提一句自己的经历，别像打广告。",
     default_intent: "",
     default_comment_mode: "hybrid",
     defaultLibraryName: "通用互动共鸣库",
   },
   {
     name: "热心提问互动党",
-    role_tag: "评论区互动钩子 / 路人求证",
+    role_tag: "正在做功课的路人",
     description:
-      "对内容细节感兴趣、正在做功课或对比选择的普通浏览者，在正文与热评下方顺势提出贴合画面细节的具体小问题，拉动回复互动。",
-    tone_style: "朴实口语、略带求证感，12~32字；常用「同问」「请问下」「蹲个后续」「大家觉得」，像刚刷完内容的真实路人。",
+      "刷到感兴趣的东西或者正在纠结买不买、做不做，看完正文和评论区还想多打听一嘴，顺手在下面问个具体的小问题。",
+    tone_style: "口语、带点好奇和求证感，10~30字。像「请问下」「同问」「蹲个后续」「这个一般怎么弄呀」，别问得像客服回访。",
     comment_rules:
-      "提问必须紧扣当前内容画面与正文细节（如使用感受、操作门槛、适用场景、注意事项等），或顺着高赞评论追问；切忌空泛发问。",
+      "必须结合画面或正文里的具体细节来问（比如用起来麻不麻烦、适不适合新手、大概花多少时间），或者顺着高赞评论往下追问，不要问假大空的问题。",
     default_intent: "",
     default_comment_mode: "hybrid",
     defaultLibraryName: "通用提问互动库",
   },
   {
     name: "轻松接梗气氛组",
-    role_tag: "短视频热评 / 泛兴趣互动",
+    role_tag: "爱看热闹的网友",
     description:
-      "刷短视频和图文推荐流时网感敏锐，擅长捕捉当前画面反转槽点与评论区高赞热评情绪，一句话精准接梗。",
-    tone_style: "短平快、俏皮反差、有画面感，8~25字；自然口语，不油腻、不复制烂大街模板。",
+      "刷短视频和日常吐槽贴时就图一乐，看到离谱反转、搞笑瞬间或者神评论，随手接一句短评跟着凑热闹。",
+    tone_style: "短平快、接地气、有点小幽默，8~22字。像平时网上冲浪随口吐槽，不油腻，别用过时的烂梗。",
     comment_rules:
-      "务必先点开评论区看前几条高赞评论在聊什么！顺着当前内容的真实画面与评论区情绪自然接一句有趣的话；无引导要求时纯做真实互动即可。",
+      "先点开评论区看看前几条热评在玩什么梗！顺着视频/图文里的真实槽点或评论区氛围接一句有意思的话；没有推广要求就纯聊天，别硬扯。",
     default_intent: "",
     default_comment_mode: "ai_only",
-  },
-  {
-    name: "行业干货答疑者",
-    role_tag: "专业顾问 / 避坑科普",
-    description:
-      "熟悉细分行业门道、选型标准与常见踩坑点的理性前辈，语气温和克制，善于在评论区给出一针见血的判断标准与实用提醒。",
-    tone_style: "条理清晰、克制有信服力，25~55字；直接点出关键前提或常见误区，不居高临下。",
-    comment_rules:
-      "先针对正文遗漏的前提或评论区常见误区给出实在判断，再结合引导目标自然引出可行思路或参考方向，避免生硬推销感。",
-    default_intent: "",
-    default_comment_mode: "hybrid",
-    defaultLibraryName: "专业答疑引导库",
   },
 ];
 
 export const DEFAULT_LIBRARY_SEEDS: CommentLibrarySeedSpec[] = [
   {
     name: "通用互动共鸣库",
-    description: "配套「真实体验分享者」：口语真诚、带共鸣与轻表情，适合在日常分享与经验贴下接话。",
+    description: "配套「真实体验分享者」：像熟人聊天一样搭话，适合日常分享和经验贴。",
     personaName: "真实体验分享者",
     items: [
       {
         scene_tag: "痛点共鸣",
-        content: "太懂了，之前我也在这个地方反复踩过坑，调整思路之后确实省心不少👍",
+        content: "我之前也卡在这一步好久，后来换了个法子才算顺了",
         weight: 3,
       },
       {
         scene_tag: "细节认可",
-        content: "确实是这样，很多人一开始都容易忽略这个细节，早点注意到真能少走弯路",
+        content: "确实，好多人都容易忽略这个小细节，早点看到能省不少事👍",
         weight: 3,
       },
       {
         scene_tag: "实用反馈",
-        content: "深有同感，说句实在的，把核心需求先理清楚比盲目折腾管用多了",
+        content: "说实话，先把最烦人的那一块弄明白，后面真轻松多了",
         weight: 2,
       },
       {
         scene_tag: "评论区抱团",
-        content: "说句实在的，看评论区好多朋友都在卡这一步，选对方法真的轻松很多🙏",
+        content: "看评论区好多人都在问这个，其实照着帖主说的试一遍就懂了🙏",
         weight: 2,
       },
       {
         scene_tag: "干货收藏",
-        content: "先码住慢慢看，讲得挺实在的，没有那些虚头巴脑的套话✨",
+        content: "先收藏了，周末有空照着弄一下，讲得挺清楚的",
         weight: 2,
       },
     ],
   },
   {
     name: "通用提问互动库",
-    description: "配套「热心提问互动党」：朴实路人追问口吻，拉动作者与评论区互动。",
+    description: "配套「热心提问互动党」：路人顺手问一嘴的口吻，拉动回复互动。",
     personaName: "热心提问互动党",
     items: [
       {
         scene_tag: "上手门槛",
-        content: "同问！请问下如果是刚上手的话，第一步最建议先注意哪一块呀？",
+        content: "请问下新手刚上手的话，第一步最容易在哪踩坑呀？",
         weight: 3,
       },
       {
         scene_tag: "对比求证",
-        content: "请问下按这个思路走下来，实际体验和常规做法比差别明显吗🙏",
+        content: "同问，照这个办法弄下来，跟平时常规做法比差别大吗🙏",
         weight: 3,
       },
       {
         scene_tag: "评论区追问",
-        content: "大家觉得不同场景下要注意的重点是不是不太一样呀，蹲个后续分享",
+        content: "蹲个后续，想知道大家用久了之后体验怎么样",
         weight: 2,
       },
       {
         scene_tag: "求经验分享",
-        content: "蹲个后续！请问平时做这类整理和复盘大概是什么节奏呀",
-        weight: 2,
-      },
-    ],
-  },
-  {
-    name: "泛兴趣接梗备选库",
-    description: "共享备选库：短平快热评接梗句式（轻松接梗气氛组默认采用纯 AI 实时创作，不绑定固定库）。",
-    items: [
-      { scene_tag: "反转槽点", content: "不是哥们，这转折我都不敢这么写，评论区人才还是太多了", weight: 2 },
-      { scene_tag: "真实共鸣", content: "刚准备划走结果看到最后绷不住了，这画面感太强了", weight: 2 },
-      { scene_tag: "顺畅体验", content: "能一次跑通的那一刻先别乱动，建议直接保存留念哈哈哈", weight: 2 },
-      { scene_tag: "反差调侃", content: "这节奏把我看愣了两秒，还真有点东西", weight: 2 },
-    ],
-  },
-  {
-    name: "专业答疑引导库",
-    description: "配套「行业干货答疑者」：先给判断前提与避坑标准，克制温和有信服力。",
-    personaName: "行业干货答疑者",
-    items: [
-      {
-        scene_tag: "核心判断标准",
-        content: "做选择前建议先看两个前提：核心问题能不能稳定解决、后续维护成本高不高，只看表面宣传很容易踩坑",
-        weight: 3,
-      },
-      {
-        scene_tag: "避坑提醒",
-        content: "一般建议先拿真实场景小范围试跑一轮，自己亲自核对完关键指标，再做决定会稳妥得多",
-        weight: 3,
-      },
-      {
-        scene_tag: "破局思路",
-        content: "与其在边缘细节上反复纠结，不如先把最影响结果的那一环理顺，整体反馈往往会明显不一样",
+        content: "请问下这个平时大概多久弄一次比较合适呀",
         weight: 2,
       },
     ],
@@ -286,8 +242,18 @@ export function buildPersonaPromptSection(params: {
   libraryItems: CommentItemRecord[];
   usedIdsInRun: ReadonlySet<number>;
   postedComments: string[];
+  hybridTurnIndex?: number;
 }): string {
-  const { persona, commentMode, libraryName, promoIntent, libraryItems, usedIdsInRun, postedComments } = params;
+  const {
+    persona,
+    commentMode,
+    libraryName,
+    promoIntent,
+    libraryItems,
+    usedIdsInRun,
+    postedComments,
+    hybridTurnIndex = postedComments.length,
+  } = params;
   const effectiveIntent = promoIntent.trim() || persona?.default_intent.trim() || "";
   const lines: string[] = ["【人物风格与评论策略】"];
 
@@ -312,6 +278,11 @@ export function buildPersonaPromptSection(params: {
     "- 输入区分：只有在评论/回复输入框执行 action=\"type\" 发表评论时，才套用上述人物风格与评论策略；在搜索框输入检索关键词时，请正常输入搜索词。",
   );
 
+  const hybridUseLibrary =
+    commentMode === "hybrid" && libraryItems.length > 0 && hybridTurnIndex % 2 === 0;
+  const shouldIncludeLibrary =
+    commentMode === "library_only" || (commentMode === "hybrid" && hybridUseLibrary);
+
   if (commentMode === "ai_only") {
     lines.push(
       "- 当前评论模式：【纯 AI 风格自由发挥（不使用内容库）】——请完全结合人物风格 + 当前文章/视频内容 + 整体评论区氛围 + 核心目标现场创作评论；提交评论 type 时请在 JSON 中附上 \"comment_used\": true。",
@@ -320,13 +291,21 @@ export function buildPersonaPromptSection(params: {
     lines.push(
       `- 当前评论模式：【严格使用内容库${libraryName ? `（${libraryName}）` : ""}】——发表评论时必须从下方「评论内容库」中挑选最贴合当前文章/视频与评论区语境的一条文案填入 text（仅可做极少必要的人称衔接，不得偏离原意），并在 JSON 中附上 "library_item_id": 对应ID 和 "comment_used": true。`,
     );
+  } else if (libraryItems.length === 0) {
+    lines.push(
+      `- 当前评论模式：【智能融合 1:1（内容库为空，已自动降级为 AI 自由创作）】——请完全结合任务要求、人物风格与当前文章/视频及评论区语境现场创作评论；提交评论 type 时请在 JSON 中附上 "comment_used": true。`,
+    );
+  } else if (hybridUseLibrary) {
+    lines.push(
+      `- 当前评论模式：【智能融合 1:1 · 本轮分配：参考内容库${libraryName ? `（${libraryName}）` : ""}】——本条评论请从下方「评论内容库」中挑选最契合当前帖子与评论区语境的一条素材，用你的人设口吻自然改写润色后发出（并附上 "library_item_id": 对应ID 和 "comment_used": true）。`,
+    );
   } else {
     lines.push(
-      `- 当前评论模式：【人物风格 + 内容库智能融合${libraryName ? `（${libraryName}）` : ""}】——先观察当前文章/视频内容与整体评论区氛围：如果下方「评论内容库」中有契合当前语境的素材，请以其为参考骨架，用你的人设口吻自然改写润色后发出（并附上 "library_item_id": 对应ID 和 "comment_used": true）；如果内容库中没有贴合当前画面的条目，或评论区更适合顺势接话互动，则不必套用内容库，直接按人物风格现场创作（并附上 "comment_used": true）。`,
+      `- 当前评论模式：【智能融合 1:1 · 本轮分配：AI 自主评论】——本条评论请完全按照任务要求与人物风格，结合当前帖子与评论区氛围现场自主创作（若任务要求选商品等自主动作，请优先执行），不要使用固定评论库；提交评论 type 时请在 JSON 中附上 "comment_used": true。`,
     );
   }
 
-  if (commentMode !== "ai_only") {
+  if (shouldIncludeLibrary) {
     const curated = selectLibraryItemsForPrompt(libraryItems, usedIdsInRun, 18);
     if (curated.length > 0) {
       lines.push(`评论内容库候选（共展示 ${curated.length}/${libraryItems.length} 条，优先选未使用条目）：`);
@@ -336,7 +315,7 @@ export function buildPersonaPromptSection(params: {
         lines.push(`  - [ID:${item.id}]${usedTag} ${scene}${item.content}`);
       }
     } else {
-      lines.push("（当前未配置或无启用的评论内容库条目，请按人物风格与语境自由生成评论）");
+      lines.push("（当前未配置或无启用的评论内容库条目，已自动降级为按人物风格与语境自由生成评论）");
     }
   }
 

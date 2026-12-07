@@ -100,7 +100,6 @@ export function TemplatesPanel({
   );
   const [savingCollect, setSavingCollect] = useState(false);
   const [seedingCollect, setSeedingCollect] = useState(false);
-  const [seedingTasks, setSeedingTasks] = useState(false);
 
   const { listRef, indicatorRef, itemRefs } = useSlidingIndicator<TemplatesSubTab>(subTab, visible, [
     savedTasks.length,
@@ -227,24 +226,6 @@ export function TemplatesPanel({
       onNotify(`补充默认限制失败: ${(err as Error).message}`, "error");
     } finally {
       setSeedingCollect(false);
-    }
-  };
-
-  const handleSeedDefaultTasks = async () => {
-    setSeedingTasks(true);
-    try {
-      const res = await api<{ added: number }>("/api/tasks/saved/seed-defaults", {
-        method: "POST",
-      });
-      await onRefresh();
-      onNotify(
-        res.added > 0 ? `已补充 ${res.added} 个通用示例模板` : "通用示例模板已完整存在",
-        res.added > 0 ? "success" : "info",
-      );
-    } catch (err) {
-      onNotify(`补充示例模板失败: ${(err as Error).message}`, "error");
-    } finally {
-      setSeedingTasks(false);
     }
   };
 
@@ -375,14 +356,6 @@ export function TemplatesPanel({
             </span>
           </div>
           <div className="toolbar-right">
-            <button
-              type="button"
-              className="btn btn-sm btn-secondary"
-              disabled={seedingTasks}
-              onClick={() => void handleSeedDefaultTasks()}
-            >
-              {seedingTasks ? "补充中…" : "补充示例模板"}
-            </button>
             <button type="button" className="btn btn-sm btn-primary" onClick={onCreateTaskTemplate}>
               + 新建任务模板
             </button>

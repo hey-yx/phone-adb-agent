@@ -12,6 +12,7 @@ import {
   type ReasoningEffortLevel,
 } from "./agent";
 import type { AppDatabase } from "./db";
+import { normalizeAccountId } from "./memory";
 import { type AgentPersonaRuntimeConfig, type CommentMode, normalizeCommentMode } from "./personas";
 import {
   buildProfileUpdatePromptSuffix,
@@ -92,6 +93,10 @@ export interface StartAgentInput {
   use_ui_tree?: boolean;
   vlm_max_side?: number;
   app_user_id?: number | null;
+  memory_enabled?: boolean;
+  hybrid_mode?: boolean;
+  auto_push_comment_image?: boolean;
+  account_id?: string | null;
   reasoning_effort?: ReasoningEffortLevel;
   persona_id?: number | null;
   library_id?: number | null;
@@ -552,78 +557,129 @@ export class AgentManager {
       state.collected_count = 0;
       this.lastActiveSerial = serial;
 
-      if (profileUpdate?.enabled && (remoteAvatarPath || targetNickname)) {
-        const parts: string[] = [];
-        if (remoteAvatarPath) parts.push(`已推送头像至相册 (${avatarLabel || "已就绪"})`);
-        if (targetNickname) parts.push(`目标昵称「${targetNickname}」`);
-        this.pushEventFor(state, {
-          type: "status",
-          step: 0,
-          round: 1,
-          total_rounds: targetRounds,
-          message: `资料更新就绪：${parts.join("；")}`,
+      let runner: PhoneAgentRunner;
+      try {
+        if (profileUpdate?.enabled && (remoteAvatarPath || targetNickname)) {
+          const parts: string[] = [];
+          if (remoteAvatarPath) parts.push(`已推送头像至相册 (${avatarLabel || "已就绪"})`);
+          if (targetNickname) parts.push(`目标昵称「${targetNickname}」`);
+          this.pushEventFor(state, {
+            type: "status",
+            step: 0,
+            round: 1,
+            total_rounds: targetRounds,
+            message: `资料更新就绪：${parts.join("；")}`,
+          });
+        }
+
+        const useScrcpy = body.use_scrcpy ?? true;
+        const useUiTree = body.use_ui_tree ?? true;
+
+        const recorder = new RunRecorder({
+          runId,
+          serial,
+          scrcpy: this.scrcpy,
+          recordingsDir: resolveRecordingsDir(this.db.dbPath),
+          enableVideo: useScrcpy,
         });
-      }
+        this.recorders.set(runId, recorder);
+        recorder.start();
 
-      const useScrcpy = body.use_scrcpy ?? true;
-      const useUiTree = body.use_ui_tree ?? true;
+        const memoryEnabled = Boolean(body.memory_enabled);
+        const initialAccountId = memoryEnabled ? normalizeAccountId(body.account_id) : "";
 
-      const recorder = new RunRecorder({
-        runId,
-        serial,
-        scrcpy: this.scrcpy,
-        recordingsDir: resolveRecordingsDir(this.db.dbPath),
-        enableVideo: useScrcpy,
-      });
-      this.recorders.set(runId, recorder);
-      recorder.start();
-
-      const runner = new PhoneAgentRunner(
-        this.adb,
-        serial,
-        effectiveTask,
-        creds.apiKey,
-        creds.baseUrl,
-        creds.model,
-        {
-          maxSteps: body.max_steps,
-          maxDurationSec: body.max_duration_sec,
-          maxSameScreen: body.max_same_screen,
-          maxConsecutiveErrors: body.max_consecutive_errors ?? 3,
-          maxRepeatActions: body.max_repeat_actions ?? 4,
-          stepDelaySec: body.step_delay_sec,
-          confirmSensitiveActions: body.confirm_sensitive_actions,
-        },
-        (ev) => this.pushEventFor(state, ev),
-        loopConfig,
-        (devSerial, ip, ok, detail) => {
-          this.db.addIpLog(devSerial, ip, ok ? "rotate_ok" : "rotate_fail", detail);
-        },
-        (devSerial) => this.scrcpy.captureFrame(devSerial, useScrcpy),
-        useUiTree,
-        {
-          controlBridge: this.scrcpy,
-          vlmMaxSide: body.vlm_max_side,
-          preferredAppUser: body.app_user_id ?? null,
-          reasoningEffort: body.reasoning_effort ?? "",
-          personaConfig,
-          collectFieldSpecs,
-          onCollect: (payload, meta) => {
-            const saved = this.db.upsertCollectedPost({
-              run_id: runId,
-              serial,
-              payload,
-              previousPayload: meta.previousPayload,
-            });
-            if (saved.inserted) {
-              state.collected_count += 1;
-            }
+        runner = new PhoneAgentRunner(
+          this.adb,
+          serial,
+          effectiveTask,
+          creds.apiKey,
+          creds.baseUrl,
+          creds.model,
+          {
+            maxSteps: body.max_steps,
+            maxDurationSec: body.max_duration_sec,
+            maxSameScreen: body.max_same_screen,
+            maxConsecutiveErrors: body.max_consecutive_errors ?? 3,
+            maxRepeatActions: body.max_repeat_actions ?? 4,
+            stepDelaySec: body.step_delay_sec,
+            confirmSensitiveActions: body.confirm_sensitive_actions,
           },
-          scheduleVlmCall: (fn, signal) => this.vlmLimiter.run(fn, signal),
-          onLlmUsage: (u) => this.db.addUsage(serial, { ...u, llm_calls: 1 }),
-        },
-      );
-      state.runner = runner;
+          (ev) => this.pushEventFor(state, ev),
+          loopConfig,
+          (devSerial, ip, ok, detail) => {
+            this.db.addIpLog(devSerial, ip, ok ? "rotate_ok" : "rotate_fail", detail);
+          },
+          (devSerial) => this.scrcpy.captureFrame(devSerial, useScrcpy),
+          useUiTree,
+          {
+            controlBridge: this.scrcpy,
+            vlmMaxSide: body.vlm_max_side,
+            preferredAppUser: body.app_user_id ?? null,
+            memoryEnabled,
+            hybridMode: body.hybrid_mode !== false,
+            autoPushCommentImage: body.auto_push_comment_image !== false,
+            accountId: initialAccountId,
+            reasoningEffort: body.reasoning_effort ?? "",
+            personaConfig,
+            collectFieldSpecs,
+            initialMemories: memoryEnabled
+              ? this.db.listAgentMemories({
+                  serial,
+                  accountId: initialAccountId,
+                  sinceDays: 7,
+                  limit: 80,
+                })
+              : [],
+            loadMemoriesForAccount: memoryEnabled
+              ? (accId) => this.db.listAgentMemories({ serial, accountId: accId, sinceDays: 7, limit: 80 })
+              : undefined,
+            onRecordMemory: memoryEnabled
+              ? (mem) => {
+                  this.db.addAgentMemory(mem);
+                }
+              : undefined,
+            onCollect: (payload, meta) => {
+              const saved = this.db.upsertCollectedPost({
+                run_id: runId,
+                serial,
+                payload,
+                previousPayload: meta.previousPayload,
+                recordId: meta.recordId,
+              });
+              if (saved.inserted) {
+                state.collected_count += 1;
+              }
+              return saved.record.id;
+            },
+            scheduleVlmCall: (fn, signal) => this.vlmLimiter.run(fn, signal),
+            onLlmUsage: (u) => this.db.addUsage(serial, { ...u, llm_calls: 1 }),
+          },
+        );
+        state.runner = runner;
+      } catch (startErr) {
+        const msg = startErr instanceof Error ? startErr.message : String(startErr);
+        const recorder = this.recorders.get(runId);
+        if (recorder) {
+          this.recorders.delete(runId);
+          void recorder.stop().catch(() => {});
+        }
+        state.runner = null;
+        state.running = false;
+        state.waiting_confirm = false;
+        state.confirm_message = "";
+        this.db.updateTaskRunProgress({
+          runId,
+          completedRounds: 0,
+          totalSteps: 0,
+          status: "interrupted",
+          summary: `任务初始化失败: ${msg}`,
+          ended: true,
+        });
+        if (remoteAvatarPath && profileUpdate?.cleanup_avatar !== false) {
+          void this.adb.removeAvatarFromGallery(serial, remoteAvatarPath, body.app_user_id).catch(() => {});
+        }
+        return { ok: false, status: 500, detail: `任务初始化失败: ${msg}` };
+      }
 
       const runPromise = runner
         .run()
@@ -712,6 +768,21 @@ export class AgentManager {
       (this.lastActiveSerial ? this.states.get(this.lastActiveSerial) : undefined) ??
       [...this.states.values()].find((s) => s.running);
     fallback?.runner?.requestStop();
+  }
+
+  /** Requests stop and waits for pending run cleanup (recording finalize, IME restore, etc.) up to timeoutMs. */
+  async stopAndWait(serial?: string, all = false, timeoutMs = 4000): Promise<void> {
+    this.stop(serial, all);
+    const pending = all
+      ? [...this.cleanupPendingBySerial.values()]
+      : serial?.trim()
+        ? [this.cleanupPendingBySerial.get(serial.trim())].filter((p): p is Promise<void> => Boolean(p))
+        : [...this.cleanupPendingBySerial.values()];
+    if (pending.length === 0) return;
+    await Promise.race([
+      Promise.allSettled(pending),
+      Bun.sleep(Math.max(200, timeoutMs)),
+    ]);
   }
 
   confirm(approved: boolean, serial?: string): void {

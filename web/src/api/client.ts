@@ -69,7 +69,7 @@ export const IP_ACTION_LABELS: Record<string, string> = {
 };
 
 export const COMMENT_MODE_LABELS: Record<string, string> = {
-  hybrid: "智能融合（风格+内容库）",
+  hybrid: "1:1 交替（内容库 + AI）",
   ai_only: "纯 AI 自由发挥（不用库）",
   library_only: "严格使用内容库",
 };

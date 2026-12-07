@@ -1,12 +1,17 @@
+import { useState } from "react";
 import { EVENT_LABELS } from "../api/client";
 import type { AgentEvent } from "../types";
 
 interface TraceRowProps {
   ev: AgentEvent;
   animate?: boolean;
+  showPerf?: boolean;
 }
 
-export function TraceRow({ ev, animate = false }: TraceRowProps) {
+const THOUGHT_COLLAPSE_THRESHOLD = 110;
+
+export function TraceRow({ ev, animate = false, showPerf = true }: TraceRowProps) {
+  const [thoughtExpanded, setThoughtExpanded] = useState(false);
   const evType = ev.type || "status";
   let stepText = "0";
   if (ev.round && ev.total_rounds !== 1) {
@@ -34,7 +39,7 @@ export function TraceRow({ ev, animate = false }: TraceRowProps) {
         )}
       </td>
       <td>
-        <div>{ev.message || ""}</div>
+        {ev.message && <div className="trace-msg">{ev.message}</div>}
         {ev.collected && (() => {
           const c = ev.collected as Record<string, unknown>;
           const skip = new Set(["app_package", "tags", "comments"]);
@@ -51,12 +56,39 @@ export function TraceRow({ ev, animate = false }: TraceRowProps) {
               .slice(0, 3)
               .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(",") : typeof v === "object" ? JSON.stringify(v) : String(v)}`)
               .join(" · ");
-          return summary ? <div className="trace-thought">{`采集：${summary}`}</div> : null;
+          return summary ? (
+            <div className="trace-collected">
+              <span className="trace-prefix">采集</span>
+              <span>{summary}</span>
+            </div>
+          ) : null;
         })()}
-        {ev.thought && <div className="trace-thought">{`推理：${ev.thought}`}</div>}
-        {ev.metrics && (
-          <div className="trace-thought mono tabular">
-            {`模型 ${(ev.metrics.vlm_ms / 1000).toFixed(2)}s · 取帧 ${ev.metrics.capture_ms}ms · 控件树 ${ev.metrics.ui_tree_ms}ms · 动作 ${ev.metrics.action_ms}ms`}
+        {ev.thought && (() => {
+          const isLong = ev.thought.length > THOUGHT_COLLAPSE_THRESHOLD;
+          return (
+            <div className="trace-thought">
+              <span className="trace-prefix">推理</span>
+              <span className={isLong && !thoughtExpanded ? "trace-thought-clamped" : undefined}>
+                {ev.thought}
+              </span>
+              {isLong && (
+                <button
+                  type="button"
+                  className="trace-thought-toggle"
+                  onClick={() => setThoughtExpanded((v) => !v)}
+                >
+                  {thoughtExpanded ? "收起" : "展开"}
+                </button>
+              )}
+            </div>
+          );
+        })()}
+        {showPerf && ev.metrics && (
+          <div className="trace-perf mono tabular" aria-label="步骤耗时指标">
+            <span>{`VLM ${(ev.metrics.vlm_ms / 1000).toFixed(2)}s`}</span>
+            <span>{`取帧 ${ev.metrics.capture_ms}ms`}</span>
+            <span>{`控件树 ${ev.metrics.ui_tree_ms}ms`}</span>
+            <span>{`动作 ${ev.metrics.action_ms}ms`}</span>
           </div>
         )}
       </td>

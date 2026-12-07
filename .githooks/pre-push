@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+if [ "${_AUTO_TAG_PUSHING:-0}" = "1" ] || [ "${SKIP_AUTO_TAG:-0}" = "1" ]; then
+  exit 0
+fi
+
+remote=${1:-origin}
+repo_root=$(git rev-parse --show-toplevel)
+
+has_branch_push=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$local_ref" in
+    refs/tags/*|"")
+      continue
+      ;;
+  esac
+  if [ "$local_sha" != "0000000000000000000000000000000000000000" ]; then
+    has_branch_push=1
+  fi
+done
+
+if [ "$has_branch_push" -eq 0 ]; then
+  exit 0
+fi
+
+existing_tags=$(git tag --points-at HEAD --list 'v*' | head -n 1 || true)
+if [ -n "$existing_tags" ]; then
+  exit 0
+fi
+
+sh "$repo_root/scripts/auto-tag.sh"
+new_tag=$(git tag --points-at HEAD --list 'v*' | head -n 1 || true)
+
+if [ -n "$new_tag" ]; then
+  echo "[auto-tag] 正在推送新标签 $new_tag 到 $remote"
+  _AUTO_TAG_PUSHING=1 git -c push.followTags=false push --no-verify "$remote" "refs/tags/$new_tag"
+fi

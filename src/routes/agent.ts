@@ -1,5 +1,9 @@
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { Elysia, t } from "elysia";
+import sharp from "sharp";
 
+import { resolveCommentReferenceImage } from "../agent";
 import type { AgentManager } from "../agent-manager";
 
 const profileUpdateSchema = t.Optional(
@@ -42,7 +46,7 @@ export function createAgentRoutes(agentManager: AgentManager) {
           api_key: t.String(),
           base_url: t.String(),
           model: t.String(),
-          max_steps: t.Number({ minimum: 1, maximum: 1000, default: 25 }),
+          max_steps: t.Number({ minimum: 1, maximum: 1000, default: 300 }),
           max_duration_sec: t.Number({ minimum: 0, maximum: 86400, default: 3600 }),
           max_same_screen: t.Number({ minimum: 0, maximum: 50, default: 4 }),
           max_consecutive_errors: t.Optional(t.Number({ minimum: 1, maximum: 20 })),
@@ -57,6 +61,10 @@ export function createAgentRoutes(agentManager: AgentManager) {
           use_ui_tree: t.Optional(t.Boolean()),
           vlm_max_side: t.Optional(t.Number({ minimum: 480, maximum: 1920 })),
           app_user_id: t.Optional(t.Union([t.Number({ minimum: 0, maximum: 99999 }), t.Null()])),
+          memory_enabled: t.Optional(t.Boolean()),
+          hybrid_mode: t.Optional(t.Boolean()),
+          auto_push_comment_image: t.Optional(t.Boolean()),
+          account_id: t.Optional(t.Union([t.String({ maxLength: 64 }), t.Null()])),
           reasoning_effort: t.Optional(
             t.Union([t.Literal(""), t.Literal("none"), t.Literal("low"), t.Literal("medium"), t.Literal("high")]),
           ),
@@ -122,5 +130,71 @@ export function createAgentRoutes(agentManager: AgentManager) {
           model: t.String(),
         }),
       },
-    );
+    )
+    .get("/api/comment-image", () => {
+      const info = resolveCommentReferenceImage();
+      if (!info) return { exists: false, size: 0, updated_at: null };
+      const st = statSync(info.path);
+      return {
+        exists: true,
+        size: st.size,
+        updated_at: st.mtime.toISOString(),
+        url: `/api/comment-image/file?t=${Math.floor(st.mtimeMs)}`,
+      };
+    })
+    .get("/api/comment-image/file", ({ set }) => {
+      const info = resolveCommentReferenceImage();
+      if (!info) {
+        set.status = 404;
+        return { detail: "尚未配置评论固定配图" };
+      }
+      const ext = info.path.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+      set.headers["Content-Type"] = ext;
+      set.headers["Cache-Control"] = "no-store";
+      return readFileSync(info.path);
+    })
+    .post(
+      "/api/comment-image",
+      async ({ body, set }) => {
+        try {
+          const trimmed = body.data_url.trim();
+          if (trimmed.length > 10 * 1024 * 1024) {
+            throw new Error("图片大小超过限制（最大约 7.5MB）");
+          }
+          const m = /^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/.exec(trimmed);
+          const rawBuf = Buffer.from(m ? m[1]! : trimmed, "base64");
+          if (rawBuf.length < 32) {
+            throw new Error("图片数据过小或损坏");
+          }
+          const pngBuf = await sharp(rawBuf).png().toBuffer();
+          const targetPath = resolve(process.cwd(), "data/comment-image.png");
+          mkdirSync(dirname(targetPath), { recursive: true });
+          writeFileSync(targetPath, pngBuf);
+          const st = statSync(targetPath);
+          return {
+            exists: true,
+            size: st.size,
+            updated_at: st.mtime.toISOString(),
+            url: `/api/comment-image/file?t=${Math.floor(st.mtimeMs)}`,
+          };
+        } catch (err) {
+          set.status = 400;
+          return { detail: err instanceof Error ? err.message : String(err) };
+        }
+      },
+      {
+        body: t.Object({
+          data_url: t.String(),
+        }),
+      },
+    )
+    .delete("/api/comment-image", () => {
+      for (const ext of ["png", "jpg", "jpeg"]) {
+        const p = resolve(process.cwd(), `data/comment-image.${ext}`);
+        if (existsSync(p)) {
+          unlinkSync(p);
+        }
+      }
+      return { exists: false };
+    });
 }

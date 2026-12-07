@@ -109,7 +109,7 @@ function buildStructuredData(params: {
           name: "Phone ADB Agent",
           applicationCategory: "DeveloperApplication",
           operatingSystem: "macOS, Windows, Linux",
-          softwareVersion: "0.3.0",
+          softwareVersion: "0.4.0",
           description,
           url: IS_PUBLIC_DOCS ? DOCS_SITE_URL : APP_SITE_URL,
           documentation: DOCS_SITE_URL,

@@ -1258,7 +1258,14 @@ export function HardwareBay({
   return (
     <aside className="hardware-bay" aria-label="实时手机镜像与硬件控制">
       <div className="bay-bar">
-        <h2 className="bay-title">手机画面</h2>
+        <div className="bay-title-group">
+          <span
+            className={`bay-status-dot${running ? " is-running" : isDeviceOnline && autoRefresh && hasFrame ? " is-live" : ""}`}
+            aria-hidden="true"
+          />
+          <h2 className="bay-title">手机画面</h2>
+          {running && <span className="bay-running-pill">AI 接管中</span>}
+        </div>
         <div className="bay-controls">
           <label className="check-dark">
             <input
@@ -1388,7 +1395,14 @@ export function HardwareBay({
       )}
 
       <div className="bay-meta mono">
-        <span id="stageDeviceBadge">{selectedSerial ? `设备 ${selectedSerial}` : "等待设备接入"}</span>
+        <span id="stageDeviceBadge" className="bay-device-badge">
+          {selectedSerial && (
+            <span className={`bay-transport-tag${isWirelessDeviceSerial(selectedSerial) ? " is-wifi" : ""}`}>
+              {isWirelessDeviceSerial(selectedSerial) ? "WIFI" : "USB"}
+            </span>
+          )}
+          <span className="bay-device-serial">{selectedSerial ? selectedSerial : "等待设备接入"}</span>
+        </span>
         <span id="tapCoordHint">{tapHint}</span>
       </div>
 

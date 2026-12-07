@@ -14,7 +14,7 @@ export interface SafetyConfig {
 }
 
 export const DEFAULT_SAFETY_CONFIG: SafetyConfig = {
-  maxSteps: 150,
+  maxSteps: 300,
   maxDurationSec: 3600,
   maxSameScreen: 4,
   maxConsecutiveErrors: 3,
@@ -39,7 +39,7 @@ const CJK_SENSITIVE_KEYWORDS = [
 const ASCII_SENSITIVE_RE = /\b(pay|payment|checkout|transfer|delete|uninstall|password)\b/i;
 
 const CLEAR_INPUT_CONTEXT_RE =
-  /搜索框|输入框|搜索词|旧搜索词|旧词|关键词|输入内容|文本|文字|输入法|退格|backspace|clear\s*(?:input|text|search|query)|search\s*(?:box|bar|input)/i;
+  /搜索框|输入框|搜索词|旧搜索词|旧词|关键词|输入内容|文本|文字|输入法|退格|叉号|清除|清空|重输|重新搜索|backspace|clear\s*(?:input|text|search|query)|search\s*(?:box|bar|input)|(?:search|clear|delete)_(?:btn|icon|all)|(?:iv|btn)_clear/i;
 const DESTRUCTIVE_TARGET_RE =
   /笔记|帖子|作品|评论|动态|视频|照片|图片|文件|账号|账户|好友|联系人|聊天|对话|记录|订单|商品|购物车|应用|软件|\b(?:app|account|post|note|comment|file|message|chat|order|cart)\b/i;
 const NEGATED_THOUGHT_RE =
@@ -132,13 +132,26 @@ export function detectSensitiveReason(input: SensitiveAssessmentInput): string |
 
   const ownBtnLabel =
     targetOwnLabel || (input.targetInnerLabel && input.targetInnerLabel.length <= 14 ? input.targetInnerLabel : "");
+  const thoughtToCheck = BROWSING_POST_CONTEXT_RE.test(thought.replace(NEGATED_THOUGHT_RE, " "))
+    ? thought.replace(NEGATED_THOUGHT_RE, " ").replace(QUOTED_TITLE_RE, " ")
+    : thought.replace(NEGATED_THOUGHT_RE, " ");
+
   if (ownBtnLabel) {
     if (STRONG_BUTTON_LABEL_RE.test(ownBtnLabel)) {
       return `即将点击高风险按钮「${ownBtnLabel.slice(0, 24)}」`;
     }
-    const btnKw = isSensitiveAction("", ownBtnLabel, { action, targetLabel: ownBtnLabel });
-    if (btnKw) {
-      return `目标控件「${ownBtnLabel.slice(0, 24)}」涉及「${btnKw}」`;
+    const isClearButtonWithSearchContext =
+      /^(?:delete|delete\s+all|clear|clear\s+all|清空|清除|删除)$/i.test(ownBtnLabel.trim()) &&
+      CLEAR_INPUT_CONTEXT_RE.test(`${thoughtToCheck} ${actionText} ${targetResourceId}`) &&
+      !DESTRUCTIVE_TARGET_RE.test(`${thoughtToCheck} ${actionText} ${ownBtnLabel}`);
+    if (!isClearButtonWithSearchContext) {
+      const btnKw = isSensitiveAction("", ownBtnLabel, {
+        action,
+        targetLabel: `${ownBtnLabel} ${targetResourceId}`.trim(),
+      });
+      if (btnKw) {
+        return `目标控件「${ownBtnLabel.slice(0, 24)}」涉及「${btnKw}」`;
+      }
     }
   }
 
@@ -147,11 +160,10 @@ export function detectSensitiveReason(input: SensitiveAssessmentInput): string |
     return null;
   }
 
-  let thoughtToCheck = thought.replace(NEGATED_THOUGHT_RE, " ");
-  if (BROWSING_POST_CONTEXT_RE.test(thoughtToCheck)) {
-    thoughtToCheck = thoughtToCheck.replace(QUOTED_TITLE_RE, " ");
-  }
-  const thoughtKw = isSensitiveAction(thoughtToCheck, actionText, { action, targetLabel: ownBtnLabel });
+  const thoughtKw = isSensitiveAction(thoughtToCheck, actionText, {
+    action,
+    targetLabel: `${ownBtnLabel} ${targetResourceId}`.trim(),
+  });
   return thoughtKw ? `操作涉及「${thoughtKw}」` : null;
 }
 

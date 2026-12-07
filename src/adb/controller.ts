@@ -1176,17 +1176,11 @@ export class ADBController {
     await Bun.sleep(80);
   }
 
-  async inputText(serial: string, text: string, opts?: { clear?: boolean }): Promise<void> {
-    if (opts?.clear) {
-      await this.clearInputText(serial);
-    }
-    if (!text) return;
-    const isAscii = !text.includes("\n") && !text.includes("\r") && [...text].every((c) => c.charCodeAt(0) < 128);
-    if (isAscii) {
-      await this.runText(["shell", "input", "text", escapeAdbAsciiInput(text)], serial);
-      return;
-    }
-
+  /**
+   * Ensures ADBKeyBoard is installed/enabled, saves the current IME for later restoration,
+   * and switches the active IME to ADBKeyBoard.
+   */
+  async switchToAdbKeyboard(serial: string): Promise<{ switched: boolean; previousIme?: string }> {
     const { status, defaultIme: prevIme } = await this.checkAdbKeyboardDetailed(serial);
     if (prevIme && prevIme !== "null" && prevIme !== ADB_KEYBOARD_IME && !this.previousImeBySerial.has(serial)) {
       this.previousImeBySerial.set(serial, prevIme);
@@ -1209,6 +1203,25 @@ export class ADBController {
     if (!status.active || ready) {
       await Bun.sleep(150);
     }
+
+    return {
+      switched: !status.active,
+      previousIme: this.previousImeBySerial.get(serial),
+    };
+  }
+
+  async inputText(serial: string, text: string, opts?: { clear?: boolean }): Promise<void> {
+    if (opts?.clear) {
+      await this.clearInputText(serial);
+    }
+    if (!text) return;
+    const isAscii = !text.includes("\n") && !text.includes("\r") && [...text].every((c) => c.charCodeAt(0) < 128);
+    if (isAscii) {
+      await this.runText(["shell", "input", "text", escapeAdbAsciiInput(text)], serial);
+      return;
+    }
+
+    await this.switchToAdbKeyboard(serial);
 
     const b64 = Buffer.from(text, "utf-8").toString("base64");
     await this.runText(["shell", "am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg", b64], serial);
@@ -1454,13 +1467,15 @@ export class ADBController {
     );
   }
 
-  /** Pushes a local avatar image into the Android gallery so it appears as the newest photo for the target user space. */
-  async pushAvatarToGallery(
+  /** Pushes a local image into the Android gallery so it appears as the newest photo for the target user space. */
+  async pushImageToGallery(
     serial: string,
     localPath: string,
     userId?: number | null,
+    prefix = "img",
   ): Promise<{ remotePath: string }> {
-    const filename = `avatar_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.jpg`;
+    const ext = /\.(png|jpeg|jpg|webp)$/i.exec(localPath)?.[1]?.toLowerCase() ?? "jpg";
+    const filename = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
     const candidateDirs =
       typeof userId === "number" && Number.isInteger(userId) && userId > 0
         ? [`/storage/emulated/${userId}/DCIM/Camera`, "/sdcard/DCIM/Camera"]
@@ -1483,7 +1498,7 @@ export class ADBController {
 
     if (!pushedRemotePath) {
       throw new ADBError(
-        `推送头像到手机相册失败: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+        `推送图片到手机相册失败: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
       );
     }
 
@@ -1520,8 +1535,17 @@ export class ADBController {
     return { remotePath: pushedRemotePath };
   }
 
-  /** Removes a temporary pushed avatar from the Android gallery and triggers a best-effort MediaStore rescan. */
-  async removeAvatarFromGallery(serial: string, remotePath: string, userId?: number | null): Promise<void> {
+  /** Pushes a local avatar image into the Android gallery so it appears as the newest photo for the target user space. */
+  async pushAvatarToGallery(
+    serial: string,
+    localPath: string,
+    userId?: number | null,
+  ): Promise<{ remotePath: string }> {
+    return this.pushImageToGallery(serial, localPath, userId, "avatar");
+  }
+
+  /** Removes a temporary pushed image from the Android gallery and triggers a best-effort MediaStore rescan. */
+  async removeGalleryImage(serial: string, remotePath: string, userId?: number | null): Promise<void> {
     if (!remotePath.trim()) return;
     await this.runText(["shell", "rm", "-f", remotePath], serial, 5000).catch(() => {});
     const scanArgs =
@@ -1547,5 +1571,10 @@ export class ADBController {
             `file://${remotePath}`,
           ];
     await this.runText(scanArgs, serial, 4000).catch(() => {});
+  }
+
+  /** Removes a temporary pushed avatar from the Android gallery and triggers a best-effort MediaStore rescan. */
+  async removeAvatarFromGallery(serial: string, remotePath: string, userId?: number | null): Promise<void> {
+    return this.removeGalleryImage(serial, remotePath, userId);
   }
 }

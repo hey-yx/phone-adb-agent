@@ -21,9 +21,13 @@ export function useModalPresence<T>(value: T | null): {
   rendered: T | null;
   phase: ModalPhase;
 } {
-  const [rendered, setRendered] = useState<T | null>(value);
+  const [cachedValue, setCachedValue] = useState<T | null>(value);
   const [phase, setPhase] = useState<ModalPhase>(value ? "open" : "closed");
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const phaseRef = useRef<ModalPhase>(phase);
+  const cachedRef = useRef<T | null>(cachedValue);
+  phaseRef.current = phase;
+  cachedRef.current = cachedValue;
 
   useEffect(() => {
     if (closeTimerRef.current) {
@@ -31,10 +35,10 @@ export function useModalPresence<T>(value: T | null): {
       closeTimerRef.current = null;
     }
 
-    if (value) {
-      const wasClosed = !rendered;
-      setRendered(value);
-      if (!wasClosed && phase === "open") {
+    if (value !== null) {
+      const wasClosed = !cachedRef.current;
+      setCachedValue(value);
+      if (!wasClosed && phaseRef.current === "open") {
         return;
       }
       if (prefersReducedMotion()) {
@@ -54,13 +58,13 @@ export function useModalPresence<T>(value: T | null): {
       };
     }
 
-    if (!rendered) {
+    if (!cachedRef.current) {
       setPhase("closed");
       return;
     }
 
     if (prefersReducedMotion()) {
-      setRendered(null);
+      setCachedValue(null);
       setPhase("closed");
       return;
     }
@@ -68,7 +72,7 @@ export function useModalPresence<T>(value: T | null): {
     setPhase("closing");
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null;
-      setRendered(null);
+      setCachedValue(null);
       setPhase("closed");
     }, MODAL_CLOSE_MS);
 
@@ -78,9 +82,9 @@ export function useModalPresence<T>(value: T | null): {
         closeTimerRef.current = null;
       }
     };
-  }, [value, rendered]);
+  }, [value]);
 
-  return { rendered, phase };
+  return { rendered: value ?? cachedValue, phase };
 }
 
 export interface BaseModalProps {

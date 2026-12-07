@@ -1,4 +1,4 @@
-import { useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { api, isLoopbackBaseUrl } from "../api/client";
 import type {
@@ -49,8 +49,8 @@ const SPEED_PRESETS: Array<{
   {
     id: "fast",
     title: "极速模式",
-    desc: "纯看图不读控件，适合刷视频 / 游戏",
-    useUiTree: false,
+    desc: "开启控件树 + 720px 低画质 + 零思考，兼顾速度与点击准确度",
+    useUiTree: true,
     vlmMaxSide: "720",
     reasoningEffort: "none",
   },
@@ -83,10 +83,61 @@ export function SettingsPanel({
   const [testingModel, setTestingModel] = useState(false);
   const [probingUrl, setProbingUrl] = useState(false);
   const [showAllModels, setShowAllModels] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [modelLatencies, setModelLatencies] = useState<Record<string, number>>({});
   const [probedModelsByUrl, setProbedModelsByUrl] = useState<Record<string, DiscoveredModelOption[]>>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [modeBeam, setModeBeam] = useState<{ mode: SpeedPresetId; seq: number } | null>(null);
+  const [commentImg, setCommentImg] = useState<{ exists: boolean; url?: string; size?: number } | null>(null);
+  const [uploadingCommentImg, setUploadingCommentImg] = useState(false);
+  const commentImgInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    void api<{ exists: boolean; url?: string; size?: number }>("/api/comment-image")
+      .then((res) => {
+        if (active) setCommentImg(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [visible]);
+
+  const handleUploadCommentImg = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setUploadingCommentImg(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+        reader.onerror = () => reject(new Error("读取图片失败"));
+        reader.readAsDataURL(file);
+      });
+      const res = await api<{ exists: boolean; url?: string; size?: number }>("/api/comment-image", {
+        method: "POST",
+        body: JSON.stringify({ data_url: dataUrl }),
+      });
+      setCommentImg(res);
+      onNotify("已更新评论固定配图", "success");
+    } catch (err) {
+      onNotify(`上传评论配图失败: ${(err as Error).message}`, "error");
+    } finally {
+      setUploadingCommentImg(false);
+    }
+  };
+
+  const handleClearCommentImg = async () => {
+    try {
+      await api("/api/comment-image", { method: "DELETE" });
+      setCommentImg({ exists: false });
+      onNotify("已清除评论固定配图", "info");
+    } catch (err) {
+      onNotify(`清除失败: ${(err as Error).message}`, "error");
+    }
+  };
 
   const normalizedBaseUrl = prefs.baseUrl.trim().replace(/\/+$/, "");
   const activePreset =
@@ -97,7 +148,13 @@ export function SettingsPanel({
   const builtinPresets = presets.filter((p) => !p.source || p.source === "builtin");
   const hasMatchingPresetId = presets.some((p) => p.id === prefs.provider);
   const modelChoices = probedModelsByUrl[normalizedBaseUrl] ?? activePreset?.models ?? [];
-  const isLocalEndpoint = activePreset?.requires_api_key === false || isLoopbackBaseUrl(prefs.baseUrl);
+  const isLocalEndpoint =
+    activePreset?.requires_api_key === false ||
+    (activePreset?.requires_api_key !== true && isLoopbackBaseUrl(prefs.baseUrl));
+  const hasSavedKeyForPreset = (presetId: string) =>
+    Boolean((prefs.apiKeysByProvider[presetId] ?? (prefs.provider === presetId ? prefs.apiKey : "")).trim());
+  const formatPresetOptionLabel = (preset: ProviderPreset) =>
+    hasSavedKeyForPreset(preset.id) ? `${preset.label} · 已配 Key` : preset.label;
   const trimmedModel = prefs.model.trim();
   const matchedChoice = modelChoices.find((m) => m.id === trimmedModel);
   const looksTextOnlyModel =
@@ -165,7 +222,6 @@ export function SettingsPanel({
 
   const testModelConnection = async () => {
     setTestingModel(true);
-    setTestResult(null);
     try {
       const res = await api<{ model: string; latency_ms: number; vision_ok?: boolean }>("/api/agent/test-model", {
         method: "POST",
@@ -176,11 +232,10 @@ export function SettingsPanel({
         }),
       });
       const msg = `${res.model} ${res.vision_ok ? "视觉连通正常" : "连通正常"}（${res.latency_ms}ms）`;
-      setTestResult({ ok: true, text: msg });
+      setModelLatencies((prev) => ({ ...prev, [res.model]: res.latency_ms }));
       onNotify(msg, "success");
     } catch (err) {
       const msg = (err as Error).message;
-      setTestResult({ ok: false, text: msg });
       onNotify(msg, "error");
     } finally {
       setTestingModel(false);
@@ -188,11 +243,11 @@ export function SettingsPanel({
   };
 
   const envNotice = isLocalEndpoint
-    ? "本地免密服务无需填写 API Key。"
+    ? "本地免密服务无需填写 API Key；每个预设独立保存各自的 Key，互不共享。"
     : capabilities
       ? capabilities.has_env_api_key
-        ? "已检测到服务端环境变量 Key，留空即可直接使用。"
-        : "请填入模型服务商提供的 API Key（或配置服务端环境变量）。"
+        ? "每个预设独立保存各自的 API Key（互不共享）；已检测到服务端环境变量 Key，匹配时留空亦可。"
+        : "每个预设独立保存各自的 API Key（互不共享），切换服务商时会自动隔离并保留各自配置。"
       : "正在检查服务端环境变量状态…";
 
   const capNotice = capabilities
@@ -268,7 +323,6 @@ export function SettingsPanel({
                 className="select"
                 value={hasMatchingPresetId ? prefs.provider : "custom"}
                 onChange={(e) => {
-                  setTestResult(null);
                   onSelectProvider(e.target.value);
                 }}
               >
@@ -276,7 +330,7 @@ export function SettingsPanel({
                   <optgroup label="自动发现的本地服务">
                     {localPresets.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.label}
+                        {formatPresetOptionLabel(p)}
                       </option>
                     ))}
                   </optgroup>
@@ -285,7 +339,7 @@ export function SettingsPanel({
                   <optgroup label="环境变量配置">
                     {envPresets.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.label}
+                        {formatPresetOptionLabel(p)}
                       </option>
                     ))}
                   </optgroup>
@@ -293,7 +347,7 @@ export function SettingsPanel({
                 <optgroup label="云端与标准预设">
                   {builtinPresets.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.label}
+                      {formatPresetOptionLabel(p)}
                     </option>
                   ))}
                 </optgroup>
@@ -331,19 +385,23 @@ export function SettingsPanel({
                       : m.vision_confidence === "inferred"
                         ? "推断视觉"
                         : "待确认";
+                  const priceOrTag = m.price_label ?? (m.free ? "免费" : tag);
+                  const latency = modelLatencies[m.id];
                   return (
                     <button
                       key={m.id}
                       type="button"
                       className={`model-chip${active ? " is-active" : ""}`}
-                      title={`${m.id}${m.owned_by ? ` · ${m.owned_by}` : ""}`}
+                      title={`${m.id}${m.price_label ? ` · ${m.price_label}` : ""}${m.owned_by ? ` · ${m.owned_by}` : ""}`}
                       onClick={() => {
                         updatePref("model", m.id);
-                        setTestResult(null);
                       }}
                     >
                       <span className="model-chip-name">{shortTitle}</span>
-                      <span className="model-chip-tag">{tag}</span>
+                      <span className="model-chip-tag">
+                        {priceOrTag}
+                        {typeof latency === "number" ? ` · ${latency}ms` : ""}
+                      </span>
                     </button>
                   );
                 })}
@@ -378,7 +436,6 @@ export function SettingsPanel({
                   value={prefs.apiKey}
                   onChange={(e) => {
                     updatePref("apiKey", e.target.value);
-                    setTestResult(null);
                   }}
                 />
               </span>
@@ -405,12 +462,6 @@ export function SettingsPanel({
             <span className="field-hint" id="envKeyNotice">
               {envNotice}
             </span>
-            {testResult && (
-              <div className={`test-result-line ${testResult.ok ? "is-ok" : "is-fail"}`} role="status">
-                <span>{testResult.ok ? "✓" : "✕"}</span>
-                <span>{testResult.text}</span>
-              </div>
-            )}
           </label>
 
           <label className="field">
@@ -424,7 +475,6 @@ export function SettingsPanel({
                   value={prefs.baseUrl}
                   onChange={(e) => {
                     updatePref("baseUrl", e.target.value);
-                    setTestResult(null);
                   }}
                 />
               </span>
@@ -529,6 +579,92 @@ export function SettingsPanel({
             </label>
             <span className="field-hint" style={{ paddingLeft: 24 }}>
               支付、转账、删除、卸载、输入密码或验证码前自动暂停，等待你人工确认后才继续。
+            </span>
+          </div>
+
+          <div className="field">
+            <label className="check-light">
+              <input
+                type="checkbox"
+                id="hybridMode"
+                checked={prefs.hybridMode}
+                onChange={(e) => updatePref("hybridMode", e.target.checked)}
+              />
+              <span>混合模式（规则 + AI，省模型费用）</span>
+            </label>
+            <span className="field-hint" style={{ paddingLeft: 24 }}>
+              列表页按任务里的关键词直接筛帖、自动下滑，控件树可用时省略截图；规则拿不准时自动交还模型。
+            </span>
+          </div>
+
+          <div className="field">
+            <span className="field-label">评论固定配图（自动选图 &amp; 推图）</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 4 }}>
+              {commentImg?.exists && commentImg.url ? (
+                <img
+                  src={commentImg.url}
+                  alt="评论固定配图"
+                  style={{
+                    width: 56,
+                    height: 56,
+                    objectFit: "cover",
+                    borderRadius: 8,
+                    border: "1px solid var(--border, rgba(128,128,128,0.28))",
+                  }}
+                />
+              ) : (
+                <div
+                  style={{
+                    width: 56,
+                    height: 56,
+                    borderRadius: 8,
+                    border: "1px dashed var(--border, rgba(128,128,128,0.35))",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontSize: 11,
+                    opacity: 0.65,
+                  }}
+                >
+                  未配置
+                </div>
+              )}
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minWidth: 200 }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <input
+                    ref={commentImgInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    style={{ display: "none" }}
+                    onChange={(e) => void handleUploadCommentImg(e)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={uploadingCommentImg}
+                    onClick={() => commentImgInputRef.current?.click()}
+                  >
+                    {uploadingCommentImg ? "上传中…" : commentImg?.exists ? "更换图片" : "上传图片"}
+                  </button>
+                  {commentImg?.exists && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => void handleClearCommentImg()}>
+                      清除
+                    </button>
+                  )}
+                </div>
+                <label className="check-light">
+                  <input
+                    type="checkbox"
+                    id="autoPushCommentImage"
+                    checked={prefs.autoPushCommentImage}
+                    onChange={(e) => updatePref("autoPushCommentImage", e.target.checked)}
+                  />
+                  <span>启动评论任务时自动推送此图到手机相册首位（结束时自动清理）</span>
+                </label>
+              </div>
+            </div>
+            <span className="field-hint">
+              开启并上传图片后，跑含「评论 + 图片/相册」的任务时会自动把该图推到当前分身相册第一张，选图由本地模板匹配直接完成，不调用模型。
             </span>
           </div>
 

@@ -71,12 +71,24 @@ interface ConsolePanelProps {
   appliedTemplateId?: string;
 }
 
-type DrawerKey = "loop" | "persona" | "collect" | "profile" | "multiapp";
+type DrawerKey = "loop" | "persona" | "collect" | "profile" | "multiapp" | "account";
 
-const STARTER_EXAMPLES = [
-  "打开系统设置查看网络状态",
-  "打开小红书搜索「露营灯」，浏览前 3 篇笔记并采集标题和点赞数",
-  "打开抖音刷 5 条推荐视频，遇到喜欢的点个赞",
+const STARTER_EXAMPLES: Array<{ label: string; task: string }> = [
+  {
+    label: "抖音漫游养号",
+    task:
+      "打开抖音，在首页开始漫游刷视频，偏好健身、美食、唱歌、跳舞、日常趣味类内容。\n" +
+      "遇到广告或直播直接上滑跳过；感兴趣的视频停留观看几秒，遇到喜欢的或图文类视频可适度点赞或自然评论（评论前先看几条热评保持语气一致）。\n" +
+      "结束限制：运行超过 10 分钟就停止，退出 App 返回手机主页。",
+  },
+  {
+    label: "小红书养号",
+    task:
+      "打开小红书，在首页推荐流开始漫游浏览养号，偏好健身、美食、旅行、穿搭、日常趣味、数码好物这几类笔记。\n" +
+      "遇到广告、赞助或直播/带货贴直接跳过；符合上述偏好的笔记点进去停留阅读几秒，可滑看多图并查看评论区（刷到不是这几类的就少点或不点，继续上滑）。\n" +
+      "遇到喜欢的笔记可适度点赞或收藏；觉得有共鸣的可以发一句简短自然的真实评论（评论前先看几条热评保持语气一致）。\n" +
+      "结束限制：运行超过 10 分钟就停止，退出 App 返回手机主页。",
+  },
 ];
 
 export function ConsolePanel({
@@ -133,7 +145,15 @@ export function ConsolePanel({
   const [showCustomCollectFields, setShowCustomCollectFields] = useState(false);
   const [openDrawer, setOpenDrawer] = useState<DrawerKey | null>(null);
   const [profileAttention, setProfileAttention] = useState(false);
+  const [showFullTaskWhileRunning, setShowFullTaskWhileRunning] = useState(false);
+  const [showPerfMetrics, setShowPerfMetrics] = useState(false);
   const { rendered: renderedDrawerModal, phase: drawerModalPhase } = useModalPresence(openDrawer);
+
+  useEffect(() => {
+    if (!running) {
+      setShowFullTaskWhileRunning(false);
+    }
+  }, [running]);
 
   useEffect(() => {
     if (prefs.collectTemplateId && prefs.collectFields.length === 0) {
@@ -191,6 +211,8 @@ export function ConsolePanel({
   });
 
   const onlineDevices = devices.filter((d) => d.state === "device");
+  const selectedDevice = devices.find((d) => d.serial === selectedSerial) ?? null;
+  const selectedDeviceLabel = selectedDevice?.model ? selectedDevice.model : selectedSerial;
   const idleOnlineDevices = onlineDevices.filter((d) => !runsBySerial[d.serial]?.running);
   const activeRunCount = Object.values(runsBySerial).filter((r) => r.running).length;
   const bgWaitingDevices = Object.values(runsBySerial).filter(
@@ -268,6 +290,12 @@ export function ConsolePanel({
     : `注入：${[prefs.profileUpdate.update_avatar ? "头像" : "", prefs.profileUpdate.update_nickname ? "昵称" : ""].filter(Boolean).join("+")}`;
 
   const multiAppChipText = multiAppConfigured ? `分身 #${prefs.appUserId}` : "应用空间：主应用";
+  const accountConfigured = prefs.memoryEnabled;
+  const accountChipText = !prefs.memoryEnabled
+    ? "帖子防重：关"
+    : prefs.accountId.trim()
+      ? `帖子防重：${prefs.accountId.trim()}`
+      : "帖子防重：自动识别账号";
 
   const toggleDrawer = (key: DrawerKey) => {
     setOpenDrawer((prev) => (prev === key ? null : key));
@@ -382,6 +410,28 @@ export function ConsolePanel({
         <div className="command-head">
           <h1 className="command-title">任务控制台</h1>
           <div className="config-inline">
+            {hasSelectedDevice ? (
+              <button
+                type="button"
+                className={`status-pill-btn ${waitingConfirm ? "is-missing" : running ? "is-running" : "is-ready"}`}
+                id="summaryDeviceStatus"
+                onClick={() => onSwitchTab("devices")}
+                title={`当前目标设备：${selectedSerial}（点击前往设备管理）`}
+              >
+                <span className="status-pill-dot" aria-hidden="true" />
+                <span>{running ? `${selectedDeviceLabel} · 运行中` : selectedDeviceLabel}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="status-pill-btn is-missing"
+                id="summaryDeviceStatus"
+                onClick={() => onSwitchTab("devices")}
+                title="前往连接手机设备"
+              >
+                <span>未连设备</span>
+              </button>
+            )}
             <button
               type="button"
               className={modelPillClass}
@@ -391,21 +441,36 @@ export function ConsolePanel({
             >
               <span>{modelPillText}</span>
             </button>
-            {!hasSelectedDevice && (
-              <button
-                type="button"
-                className="status-pill-btn is-missing"
-                id="summaryDeviceStatus"
-                onClick={() => onSwitchTab("devices")}
-                title="前往连接手机设备"
-              >
-                未连设备
-              </button>
-            )}
           </div>
         </div>
 
-        <div className="field">
+        {running && !showFullTaskWhileRunning ? (
+          <div className="running-task-summary" aria-label="当前运行中的任务摘要">
+            <div className="running-task-main">
+              <span className="running-task-badge">{waitingConfirm ? "待确认" : "执行中"}</span>
+              <span className="running-task-text" title={prefs.taskInput}>
+                {prefs.taskInput}
+              </span>
+            </div>
+            <div className="running-task-meta">
+              {loopConfigured && <span className="running-task-tag">{loopChipText}</span>}
+              {personaConfigured && <span className="running-task-tag">{personaChipText}</span>}
+              {collectConfigured && <span className="running-task-tag">{collectChipText}</span>}
+              {profileConfigured && <span className="running-task-tag">{profileChipText}</span>}
+              {multiAppConfigured && <span className="running-task-tag">{multiAppChipText}</span>}
+              {accountConfigured && <span className="running-task-tag">{accountChipText}</span>}
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setShowFullTaskWhileRunning(true)}
+              >
+                展开指令
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="field">
           <div className="task-composer-head">
             <label htmlFor="taskInput" className="field-label">
               你想让手机做什么？
@@ -479,16 +544,16 @@ export function ConsolePanel({
               <span className="task-examples-label">试试：</span>
               {STARTER_EXAMPLES.map((example) => (
                 <button
-                  key={example}
+                  key={example.label}
                   type="button"
                   className="task-example-chip"
                   onClick={() => {
                     setSelectedTemplateId("");
                     setTaskError("");
-                    updatePref("taskInput", example);
+                    updatePref("taskInput", example.task);
                   }}
                 >
-                  {example}
+                  {example.label}
                 </button>
               ))}
             </div>
@@ -618,7 +683,35 @@ export function ConsolePanel({
               )}
             </div>
           )}
+
+          <div className="console-opt-pill">
+            <button
+              type="button"
+              id="toggleAccountOptBtn"
+              className={`console-opt-chip${openDrawer === "account" ? " is-open" : ""}${accountConfigured ? " is-configured" : ""}`}
+              aria-expanded={openDrawer === "account"}
+              onClick={() => toggleDrawer("account")}
+            >
+              <span>{accountChipText}</span>
+            </button>
+            {accountConfigured && !running && (
+              <button
+                type="button"
+                className="console-opt-clear"
+                aria-label="关闭帖子防重"
+                title="关闭帖子防重"
+                onClick={() => {
+                  updatePref("memoryEnabled", false);
+                  if (openDrawer === "account") setOpenDrawer(null);
+                }}
+              >
+                ×
+              </button>
+            )}
+          </div>
         </div>
+          </>
+        )}
 
         {renderedDrawerModal && (() => {
           const modalMeta: Record<DrawerKey, { title: string; subtitle: string }> = {
@@ -641,6 +734,10 @@ export function ConsolePanel({
             multiapp: {
               title: "应用分身空间（多开）",
               subtitle: "选择任务启动的目标应用空间（主应用或多开分身）",
+            },
+            account: {
+              title: "帖子防重",
+              subtitle: "按需要开启，避免重复评论同一个帖子或视频（支持按账号隔离）",
             },
           };
           const meta = modalMeta[renderedDrawerModal];
@@ -678,7 +775,7 @@ export function ConsolePanel({
                       className="bx-modal-footer-btn is-primary"
                       onClick={() => setOpenDrawer(null)}
                     >
-                      应用并关闭
+                      完成
                     </button>
                   </>
                 ) : (
@@ -687,7 +784,7 @@ export function ConsolePanel({
                     className="bx-modal-footer-btn is-primary"
                     onClick={() => setOpenDrawer(null)}
                   >
-                    应用并关闭
+                    完成
                   </button>
                 )
               }
@@ -799,7 +896,7 @@ export function ConsolePanel({
                             value={prefs.commentMode}
                             onChange={(e) => updatePref("commentMode", e.target.value as CommentMode)}
                           >
-                            <option value="hybrid">智能融合（人设+话术库）</option>
+                            <option value="hybrid">1:1 交替（内容库 + AI）</option>
                             <option value="ai_only">纯 AI 现场写</option>
                             <option value="library_only">仅从话术库选</option>
                           </select>
@@ -1196,14 +1293,63 @@ export function ConsolePanel({
                     </span>
                   </label>
                 )}
+
+                {renderedDrawerModal === "account" && (
+                  <div className="stack-form" id="drawerAccountMemory">
+                    <label className="check-light">
+                      <input
+                        id="memoryEnabledToggle"
+                        type="checkbox"
+                        disabled={running}
+                        checked={prefs.memoryEnabled}
+                        onChange={(e) => updatePref("memoryEnabled", e.target.checked)}
+                      />
+                      <span>启用帖子/视频防重（已评论自动跳过）</span>
+                    </label>
+
+                    {prefs.memoryEnabled && (
+                      <label className="field">
+                        <span className="field-label">绑定账号 ID（可选）</span>
+                        <span className="field-control">
+                          <input
+                            id="accountMemoryIdInput"
+                            type="text"
+                            className="input mono"
+                            placeholder="留空则先去个人页自动识别，或填小红书号 / 抖音号 / UID"
+                            disabled={running}
+                            maxLength={64}
+                            value={prefs.accountId}
+                            onChange={(e) => updatePref("accountId", e.target.value)}
+                          />
+                        </span>
+                        <span className="field-hint">
+                          不同账号的防重记录相互独立。留空时，Agent 打开 App 后会先去「我 / 个人主页」识别当前账号 ID；也可以直接填好以锁定账号。
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                )}
               </div>
             </BaseModal>
           );
         })()}
 
         <div className="command-actions">
-          <span className="field-hint">Ctrl/⌘ + Enter 执行</span>
+          {!hasSelectedDevice && !running ? (
+            <span className="field-hint is-warning-text">请先在顶部选择或连接一台手机设备</span>
+          ) : (
+            <span className="field-hint">Ctrl/⌘ + Enter 执行</span>
+          )}
           <div className="btn-group">
+            {running && showFullTaskWhileRunning && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost-muted"
+                onClick={() => setShowFullTaskWhileRunning(false)}
+              >
+                收起指令
+              </button>
+            )}
             {prefs.taskInput.trim() && !running && (
               <button
                 type="button"
@@ -1232,8 +1378,9 @@ export function ConsolePanel({
               type="button"
               className="btn btn-primary"
               id="startBtn"
-              disabled={running}
+              disabled={running || !hasSelectedDevice}
               aria-busy={running ? "true" : undefined}
+              title={!hasSelectedDevice ? "请先连接并选择一台手机设备" : undefined}
               onClick={() => void handleStartClick()}
             >
               <span>{running ? "运行中…" : "开始执行"}</span>
@@ -1325,11 +1472,36 @@ export function ConsolePanel({
                 异常与确认
               </button>
             </div>
+            <button
+              type="button"
+              className={`btn btn-sm btn-ghost-muted${showPerfMetrics ? " is-active-toggle" : ""}`}
+              aria-pressed={showPerfMetrics}
+              onClick={() => setShowPerfMetrics((v) => !v)}
+              title="显示或隐藏每步 VLM / 取帧 / 控件树耗时"
+            >
+              耗时明细
+            </button>
             <button type="button" className="btn btn-sm btn-ghost-muted" onClick={onClearLogs}>
               清空记录
             </button>
           </div>
         </div>
+
+        {running && (
+          <div className="trace-live-strip" role="status" aria-live="polite">
+            <div className="trace-live-left">
+              <span className={`trace-live-dot${waitingConfirm ? " is-paused" : ""}`} aria-hidden="true" />
+              <span>
+                {waitingConfirm
+                  ? "等待人工确认敏感操作，请在上方横幅处理…"
+                  : currentStep === 0
+                    ? "正在启动任务并采集设备首帧画面…"
+                    : `正在执行第 ${currentStep} 步${currentLoopMode !== "once" && currentRound > 0 ? `（第 ${currentRound} 轮）` : ""} · 等待视觉决策或动作完成…`}
+              </span>
+            </div>
+            <span className="trace-live-meta mono tabular">{roundMetaText}</span>
+          </div>
+        )}
 
         <div className="table-scroll">
           <table className="bx-table" aria-label="Agent 视觉执行与中断保护轨迹">
@@ -1364,6 +1536,7 @@ export function ConsolePanel({
                       key={ev._seq !== undefined ? ev._seq : `${filteredEvents.length - revIdx}-${ev.type}-${ev.step}`}
                       ev={ev}
                       animate={revIdx === 0}
+                      showPerf={showPerfMetrics}
                     />
                   ))
               )}

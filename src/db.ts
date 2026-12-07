@@ -24,6 +24,7 @@ import {
   type ProfileUpdateConfig,
 } from "./profile-assets";
 import { type LoadedSeedResult, loadSeedConfig, type SavedTaskSeedSpec } from "./seed";
+import { type AgentMemoryRecord, type MemoryActionKind, normalizeAccountId } from "./memory";
 
 export interface DeviceHistoryRecord {
   id: number;
@@ -95,36 +96,6 @@ export const DEFAULT_COLLECTION_TEMPLATE_SEEDS: Array<{
 
 export const DEFAULT_SAVED_TASK_SEEDS: SavedTaskSeedSpec[] = [
   {
-    name: "示例：推荐流快慢节奏浏览与互动",
-    task: "打开目标短视频/社区 App，先在屏幕偏左下或偏右下安全空白区上滑浏览（避开广告按钮与右侧图标栏）：不感兴趣或广告直接快速划走；遇到感兴趣内容再慢下来看至约 20%~30% 后决定点赞或打开评论区发一条自然中文评论（点赞或打开评论区最多尝试 2 次，未打开直接上滑跳过）。",
-    loop_mode: "count",
-    target_rounds: 5,
-    round_delay_sec: 3,
-    rotate_ip_every: 0,
-    persona_name: "真实体验分享者",
-    library_name: "通用互动共鸣库",
-    comment_mode: "hybrid",
-    promo_intent: "",
-  },
-  {
-    name: "示例：图文笔记关键词采集",
-    task: "打开小红书搜索目标关键词，依次点开前 3~5 篇真实分享笔记：先上滑浏览完整正文，再通过 collect 动作按已绑定的采集限制采集当前笔记内容（同一篇仅采集一次），最后返回桌面。",
-    loop_mode: "count",
-    target_rounds: 3,
-    round_delay_sec: 3,
-    rotate_ip_every: 0,
-    collect_template_name: "图文笔记采集",
-  },
-  {
-    name: "示例：电商商品搜索比价采集",
-    task: "打开目标电商/二手 App 搜索指定商品，依次点开前 5 个符合条件的商品详情页，通过 collect 动作按已绑定的采集限制采集商品信息（同一商品仅采集一次），全部完成后返回桌面。",
-    loop_mode: "once",
-    target_rounds: 1,
-    round_delay_sec: 2,
-    rotate_ip_every: 0,
-    collect_template_name: "电商商品比价",
-  },
-  {
     name: "示例：自动更新小红书昵称与头像",
     task: "打开小红书，点击底部导航栏右下角「我」进入个人主页，点击「编辑资料」：1) 点击头像栏选择「从相册选择」，直接选中相册中最新第 1 张照片并确认裁剪保存；2) 点击「名字」栏，清空旧昵称后填入本轮注入的目标新昵称并保存；完成后返回个人主页确认生效。",
     loop_mode: "once",
@@ -159,6 +130,29 @@ export const DEFAULT_SAVED_TASK_SEEDS: SavedTaskSeedSpec[] = [
       nickname_style: "douyin_real",
       cleanup_avatar: true,
     },
+  },
+  {
+    name: "抖音漫游养号",
+    task:
+      "打开抖音，在首页开始漫游刷视频，偏好健身、美食、唱歌、跳舞、日常趣味类内容。\n" +
+      "遇到广告或直播直接上滑跳过；感兴趣的视频停留观看几秒，遇到喜欢的或图文类视频可适度点赞或自然评论（评论前先看几条热评保持语气一致）。\n" +
+      "结束限制：运行超过 10 分钟就停止，退出 App 返回手机主页。",
+    loop_mode: "once",
+    target_rounds: 1,
+    round_delay_sec: 2,
+    rotate_ip_every: 0,
+  },
+  {
+    name: "小红书漫游养号",
+    task:
+      "打开小红书，在首页推荐流开始漫游浏览养号，偏好健身、美食、旅行、穿搭、日常趣味、数码好物这几类笔记。\n" +
+      "遇到广告、赞助或直播/带货贴直接跳过；符合上述偏好的笔记点进去停留阅读几秒，可滑看多图并查看评论区（刷到不是这几类的就少点或不点，继续上滑）。\n" +
+      "遇到喜欢的笔记可适度点赞或收藏；觉得有共鸣的可以发一句简短自然的真实评论（评论前先看几条热评保持语气一致）。\n" +
+      "结束限制：运行超过 10 分钟就停止，退出 App 返回手机主页。",
+    loop_mode: "once",
+    target_rounds: 1,
+    round_delay_sec: 2,
+    rotate_ip_every: 0,
   },
 ];
 
@@ -413,8 +407,15 @@ export class AppDatabase {
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.initSchema();
-    // Clean up any historical orphaned events created before foreign_keys was enabled
-    this.db.exec("DELETE FROM task_events WHERE run_id NOT IN (SELECT id FROM task_runs);");
+    // Clean up any historical orphaned events or dangling references created before constraints/cleanup existed
+    this.db.exec(`
+      DELETE FROM task_events WHERE run_id NOT IN (SELECT id FROM task_runs);
+      UPDATE saved_tasks SET persona_id = NULL WHERE persona_id IS NOT NULL AND persona_id NOT IN (SELECT id FROM personas);
+      UPDATE saved_tasks SET library_id = NULL WHERE library_id IS NOT NULL AND library_id NOT IN (SELECT id FROM comment_libraries);
+      UPDATE saved_tasks SET collect_template_id = NULL WHERE collect_template_id IS NOT NULL AND collect_template_id NOT IN (SELECT id FROM collection_templates);
+      UPDATE comment_libraries SET persona_id = NULL WHERE persona_id IS NOT NULL AND persona_id NOT IN (SELECT id FROM personas);
+      UPDATE personas SET default_library_id = NULL WHERE default_library_id IS NOT NULL AND default_library_id NOT IN (SELECT id FROM comment_libraries);
+    `);
   }
 
   private initSchema(): void {
@@ -633,6 +634,38 @@ export class AppDatabase {
         enabled INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS agent_memories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        serial TEXT NOT NULL,
+        account_id TEXT NOT NULL DEFAULT '',
+        app_package TEXT NOT NULL DEFAULT '',
+        entity_key TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        author TEXT NOT NULL DEFAULT '',
+        action_kind TEXT NOT NULL DEFAULT 'commented',
+        content TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+    `);
+
+    const memCols = this.db.query("PRAGMA table_info(agent_memories)").all() as Array<{ name: string }>;
+    const memColNames = new Set(memCols.map((c) => c.name));
+    if (!memColNames.has("account_id")) {
+      this.db.exec("ALTER TABLE agent_memories ADD COLUMN account_id TEXT NOT NULL DEFAULT '';");
+    }
+    const memUniqueIdxCols = this.db
+      .query("PRAGMA index_info(idx_agent_memories_unique_entity)")
+      .all() as Array<{ name: string }>;
+    if (memUniqueIdxCols.length > 0 && !memUniqueIdxCols.some((c) => c.name === "account_id")) {
+      this.db.exec("DROP INDEX IF EXISTS idx_agent_memories_unique_entity;");
+      this.db.exec("DROP INDEX IF EXISTS idx_agent_memories_lookup;");
+    }
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_agent_memories_lookup
+        ON agent_memories(serial, account_id, action_kind, created_at DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_memories_unique_entity
+        ON agent_memories(serial, account_id, entity_key, action_kind);
     `);
 
     const savedCols = this.db.query("PRAGMA table_info(saved_tasks)").all() as Array<{ name: string }>;
@@ -1570,8 +1603,17 @@ export class AppDatabase {
     serial: string;
     payload: CollectedPostPayload;
     previousPayload?: CollectedPostPayload;
+    recordId?: number;
   }): { record: CollectedPostRecord; inserted: boolean } {
     const p = input.payload;
+    if (input.recordId !== undefined) {
+      const byId = this.db
+        .query("SELECT * FROM collected_posts WHERE id = ? AND run_id = ?")
+        .get(input.recordId, input.run_id) as CollectedPostRecord | null;
+      if (byId) {
+        return this.mergeIntoExistingCollectedPost(byId, p);
+      }
+    }
     const findExistingRow = (candidate: CollectedPostPayload): CollectedPostRecord | null => {
       const title = (candidate.title ?? "").trim();
       const author = (candidate.author ?? "").trim();
@@ -1621,13 +1663,35 @@ export class AppDatabase {
           if (hit) return hit;
         }
       }
-      return this.db
+      const byRaw = this.db
         .query(
           `SELECT * FROM collected_posts
            WHERE run_id = ? AND raw_json = ?
            ORDER BY id DESC LIMIT 1`,
         )
         .get(input.run_id, JSON.stringify(candidate)) as CollectedPostRecord | null;
+      if (byRaw) return byRaw;
+      const firstComment = Array.isArray(candidate.comments) ? String(candidate.comments[0] ?? "").trim() : "";
+      if (firstComment) {
+        const recentRows = this.db
+          .query(
+            `SELECT * FROM collected_posts
+             WHERE run_id = ? AND LOWER(TRIM(app_package)) = LOWER(?)
+             ORDER BY id DESC LIMIT 20`,
+          )
+          .all(input.run_id, appPkg) as CollectedPostRecord[];
+        for (const row of recentRows) {
+          try {
+            const arr = JSON.parse(row.comments_json || "[]");
+            if (Array.isArray(arr) && arr.length > 0 && String(arr[0] ?? "").trim() === firstComment) {
+              return row;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return null;
     };
 
     let existing = findExistingRow(p);
@@ -1637,11 +1701,19 @@ export class AppDatabase {
     if (!existing) {
       return { record: this.saveCollectedPost(input), inserted: true };
     }
+    return this.mergeIntoExistingCollectedPost(existing, p);
+  }
 
-    const pickText = (oldVal: string, newVal: string | undefined, preferLonger = false): string => {
+  private mergeIntoExistingCollectedPost(
+    existing: CollectedPostRecord,
+    p: CollectedPostPayload,
+  ): { record: CollectedPostRecord; inserted: boolean } {
+
+    const pickText = (oldVal: string, newVal: string | undefined, preferLonger = false, allowOverwrite = false): string => {
       const nv = (newVal ?? "").trim();
       if (!nv) return oldVal;
       if (!oldVal) return nv;
+      if (allowOverwrite) return nv;
       if (preferLonger && nv.length > oldVal.length + 5) return nv;
       return oldVal;
     };
@@ -1660,13 +1732,13 @@ export class AppDatabase {
     const nextTitle = pickText(existing.title, p.title, true);
     const nextAuthor = pickText(existing.author, p.author);
     const nextKeyword = pickText(existing.keyword, p.keyword);
-    const nextNoteType = pickText(existing.note_type, p.note_type);
+    const nextNoteType = pickText(existing.note_type, p.note_type, false, true);
     const nextContent = pickText(existing.content, p.content, true);
     const nextTagsJson = mergeJsonArr(existing.tags_json, p.tags);
-    const nextLikes = pickText(existing.likes, p.likes);
-    const nextCollects = pickText(existing.collects, p.collects);
-    const nextCommentsCount = pickText(existing.comments_count, p.comments_count);
-    const nextPublishInfo = pickText(existing.publish_info, p.publish_info);
+    const nextLikes = pickText(existing.likes, p.likes, false, true);
+    const nextCollects = pickText(existing.collects, p.collects, false, true);
+    const nextCommentsCount = pickText(existing.comments_count, p.comments_count, false, true);
+    const nextPublishInfo = pickText(existing.publish_info, p.publish_info, false, true);
     const nextCommentsJson = mergeJsonArr(existing.comments_json, p.comments);
 
     let mergedRaw: Record<string, unknown> = {};
@@ -1679,9 +1751,16 @@ export class AppDatabase {
     for (const [k, v] of Object.entries(p)) {
       if (v === undefined || v === null) continue;
       const oldRaw = mergedRaw[k];
-      if (!(k in mergedRaw) || !oldRaw) {
+      if (Array.isArray(v)) {
+        const oldArr = Array.isArray(oldRaw) ? oldRaw.map(String) : [];
+        mergedRaw[k] = Array.from(new Set([...oldArr, ...v.map(String)]));
+      } else if (!(k in mergedRaw) || !oldRaw) {
         mergedRaw[k] = v;
-      } else if (typeof v === "string" && typeof oldRaw === "string" && v.trim().length > oldRaw.trim().length) {
+      } else if (
+        typeof v === "string" &&
+        typeof oldRaw === "string" &&
+        (v.trim().length >= oldRaw.trim().length || /analysis|summary|comment|reply/i.test(k))
+      ) {
         mergedRaw[k] = v;
       }
     }
@@ -1844,6 +1923,8 @@ export class AppDatabase {
   }
 
   deletePersona(id: number): boolean {
+    this.db.query("UPDATE saved_tasks SET persona_id = NULL WHERE persona_id = ?").run(id);
+    this.db.query("UPDATE comment_libraries SET persona_id = NULL WHERE persona_id = ?").run(id);
     const res = this.db.query("DELETE FROM personas WHERE id = ?").run(id);
     return res.changes > 0;
   }
@@ -1921,6 +2002,7 @@ export class AppDatabase {
 
   deleteCommentLibrary(id: number): boolean {
     this.db.query("UPDATE personas SET default_library_id = NULL WHERE default_library_id = ?").run(id);
+    this.db.query("UPDATE saved_tasks SET library_id = NULL WHERE library_id = ?").run(id);
     const res = this.db.query("DELETE FROM comment_libraries WHERE id = ?").run(id);
     return res.changes > 0;
   }
@@ -2094,6 +2176,7 @@ export class AppDatabase {
   }
 
   deleteCollectionTemplate(id: number): boolean {
+    this.db.query("UPDATE saved_tasks SET collect_template_id = NULL WHERE collect_template_id = ?").run(id);
     const res = this.db.query("DELETE FROM collection_templates WHERE id = ?").run(id);
     return res.changes > 0;
   }
@@ -2417,5 +2500,148 @@ export class AppDatabase {
       .query("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('ui_preferences_v1', ?)")
       .run(JSON.stringify(normalized));
     return normalized;
+  }
+
+  addAgentMemory(input: {
+    serial: string;
+    account_id?: string;
+    app_package: string;
+    entity_key: string;
+    title: string;
+    author?: string;
+    action_kind?: MemoryActionKind;
+    content?: string;
+  }): AgentMemoryRecord | null {
+    const serial = input.serial.trim();
+    const accountId = normalizeAccountId(input.account_id);
+    const entityKey = input.entity_key.trim();
+    if (!serial || !entityKey) return null;
+    const now = new Date().toISOString();
+    const actionKind: MemoryActionKind = input.action_kind ?? "commented";
+    const appPackage = (input.app_package || "").trim();
+    const title = (input.title || "").trim().slice(0, 120);
+    const author = (input.author || "").trim().slice(0, 60);
+    const content = (input.content || "").trim().slice(0, 300);
+
+    this.db
+      .query(
+        `INSERT INTO agent_memories (serial, account_id, app_package, entity_key, title, author, action_kind, content, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(serial, account_id, entity_key, action_kind)
+         DO UPDATE SET title = excluded.title, author = excluded.author, content = excluded.content, created_at = excluded.created_at`,
+      )
+      .run(serial, accountId, appPackage, entityKey, title, author, actionKind, content, now);
+
+    return this.db
+      .query("SELECT * FROM agent_memories WHERE serial = ? AND account_id = ? AND entity_key = ? AND action_kind = ?")
+      .get(serial, accountId, entityKey, actionKind) as AgentMemoryRecord | null;
+  }
+
+  listAgentMemories(opts?: {
+    serial?: string;
+    accountId?: string;
+    appPackage?: string;
+    actionKind?: MemoryActionKind;
+    sinceDays?: number;
+    limit?: number;
+  }): AgentMemoryRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts?.serial?.trim()) {
+      clauses.push("serial = ?");
+      params.push(opts.serial.trim());
+    }
+    if (opts?.accountId !== undefined) {
+      clauses.push("account_id = ?");
+      params.push(normalizeAccountId(opts.accountId));
+    }
+    if (opts?.appPackage?.trim()) {
+      clauses.push("app_package = ?");
+      params.push(opts.appPackage.trim());
+    }
+    if (opts?.actionKind) {
+      clauses.push("action_kind = ?");
+      params.push(opts.actionKind);
+    }
+    if (opts?.sinceDays && opts.sinceDays > 0) {
+      const cutoff = new Date(Date.now() - opts.sinceDays * 86_400_000).toISOString();
+      clauses.push("created_at >= ?");
+      params.push(cutoff);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.max(1, Math.min(500, opts?.limit ?? 80));
+    const rows = this.db
+      .query(`SELECT * FROM agent_memories ${where} ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .all(...params, limit) as AgentMemoryRecord[];
+    return rows.reverse();
+  }
+
+  clearAgentMemories(opts?: { serial?: string; accountId?: string; id?: number }): number {
+    if (typeof opts?.id === "number") {
+      const res = this.db.query("DELETE FROM agent_memories WHERE id = ?").run(opts.id);
+      return Number(res.changes ?? 0);
+    }
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (opts?.serial?.trim()) {
+      clauses.push("serial = ?");
+      params.push(opts.serial.trim());
+    }
+    if (opts?.accountId !== undefined) {
+      clauses.push("account_id = ?");
+      params.push(normalizeAccountId(opts.accountId));
+    }
+    if (clauses.length > 0) {
+      const res = this.db.query(`DELETE FROM agent_memories WHERE ${clauses.join(" AND ")}`).run(...params);
+      return Number(res.changes ?? 0);
+    }
+    const res = this.db.query("DELETE FROM agent_memories").run();
+    return Number(res.changes ?? 0);
+  }
+
+  bindUnassignedAgentMemories(opts: { accountId: string; serial?: string }): number {
+    const targetAccountId = normalizeAccountId(opts.accountId);
+    if (!targetAccountId) return 0;
+    const serial = opts.serial?.trim();
+
+    return this.db.transaction(() => {
+      if (serial) {
+        this.db
+          .query(
+            `DELETE FROM agent_memories
+             WHERE account_id = '' AND serial = ?
+               AND EXISTS (
+                 SELECT 1 FROM agent_memories m2
+                 WHERE m2.serial = agent_memories.serial
+                   AND m2.account_id = ?
+                   AND m2.entity_key = agent_memories.entity_key
+                   AND m2.action_kind = agent_memories.action_kind
+               )`,
+          )
+          .run(serial, targetAccountId);
+        const res = this.db
+          .query("UPDATE agent_memories SET account_id = ? WHERE account_id = '' AND serial = ?")
+          .run(targetAccountId, serial);
+        return Number(res.changes ?? 0);
+      }
+
+      this.db
+        .query(
+          `DELETE FROM agent_memories
+           WHERE account_id = ''
+             AND EXISTS (
+               SELECT 1 FROM agent_memories m2
+               WHERE m2.serial = agent_memories.serial
+                 AND m2.account_id = ?
+                 AND m2.entity_key = agent_memories.entity_key
+                 AND m2.action_kind = agent_memories.action_kind
+             )`,
+        )
+        .run(targetAccountId);
+      const res = this.db
+        .query("UPDATE agent_memories SET account_id = ? WHERE account_id = ''")
+        .run(targetAccountId);
+      return Number(res.changes ?? 0);
+    })();
   }
 }

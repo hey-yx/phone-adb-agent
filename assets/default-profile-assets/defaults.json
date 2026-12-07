@@ -1,0 +1,600 @@
+{
+  "avatars": [
+    {
+      "filename": "av_1795793906036_mergij.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #1",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906046_dkh2bj.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #2",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906053_2558dx.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #3",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906060_bmylby.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #4",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906067_qxgcw5.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #5",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906075_jipm24.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #6",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906083_7x7h7e.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #7",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906093_ahywq2.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #8",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906102_pbsf17.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #9",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906109_u2p7xk.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #10",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906116_1il2j5.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #11",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906124_4tpei6.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #12",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906131_gmrxt4.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #13",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906140_kdil19.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #14",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906147_esl5rr.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #15",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906155_5zjtbe.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #16",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906163_w99nb4.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #17",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906171_fl8lm2.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #18",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906178_xjjfrc.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #19",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906185_fc7pdl.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #20",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906193_ozo5zy.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #21",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906200_ckxuh6.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #22",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906208_1fdy5w.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #23",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906215_t7tqbr.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #24",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906237_6613za.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #27",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906245_c70hgj.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #28",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906253_lakkal.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #29",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906274_g67z01.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #30",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906283_me6zf3.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #31",
+      "enabled": 1
+    },
+    {
+      "filename": "av_1795793906292_7gbfsn.jpg",
+      "source": "dicebear_lorelei",
+      "group_name": "",
+      "label": "Umami #32",
+      "enabled": 1
+    }
+  ],
+  "nicknames": [
+    {
+      "nickname": "麻薯爱吃辣",
+      "style": "xhs_sweet",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "小叶爱探店",
+      "style": "xhs_blogger",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "Momo的碎片",
+      "style": "xhs_en_cn",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "今天没带脑子",
+      "style": "douyin_funny",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "阿明爱喝茶",
+      "style": "douyin_real",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "苏州小陈",
+      "style": "douyin_city",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "想早睡的阿宁",
+      "style": "xhs_daily",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "草莓奶冻",
+      "style": "xhs_sweet",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "小夏的选物志",
+      "style": "xhs_blogger",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "Mia喝奶茶",
+      "style": "xhs_en_cn",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "一级干饭人",
+      "style": "douyin_funny",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "巷口旧事",
+      "style": "douyin_real",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "广州吃货",
+      "style": "douyin_city",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "周五的热汤面",
+      "style": "xhs_daily",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "柚子茶三分糖",
+      "style": "xhs_sweet",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "阿言的选物志",
+      "style": "xhs_blogger",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "Sora今天开心吗",
+      "style": "xhs_en_cn",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "主打一个想退休",
+      "style": "douyin_funny",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "大刘爱喝茶",
+      "style": "douyin_real",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "厦门小赵",
+      "style": "douyin_city",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "逛超市的小林",
+      "style": "xhs_daily",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "芝士奶盖",
+      "style": "xhs_sweet",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "小叶好物记",
+      "style": "xhs_blogger",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "Sora的咖啡机",
+      "style": "xhs_en_cn",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "喝水都长胖",
+      "style": "douyin_funny",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "听雨轩主",
+      "style": "douyin_real",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "00后爱吃火锅",
+      "style": "douyin_city",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "今天的便利店",
+      "style": "xhs_daily",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "软软爱吃糖",
+      "style": "xhs_sweet",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "小叶的选物志",
+      "style": "xhs_blogger",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "Coco不熬夜",
+      "style": "xhs_en_cn",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "全自动熬夜冠军",
+      "style": "douyin_funny",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "海边听雨",
+      "style": "douyin_real",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "成都小赵",
+      "style": "douyin_city",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "周末睡到自然醒",
+      "style": "xhs_daily",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "糯米团子",
+      "style": "xhs_sweet",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "阿宁的居家日记",
+      "style": "xhs_blogger",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "Luna的周末",
+      "style": "xhs_en_cn",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "先路过看看",
+      "style": "douyin_funny",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "简单生活",
+      "style": "douyin_real",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "00后养猫人",
+      "style": "douyin_city",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "周三的阳光",
+      "style": "xhs_daily",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "柚子苏打",
+      "style": "xhs_sweet",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "程程的碎碎念",
+      "style": "xhs_blogger",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "野生退堂鼓选手",
+      "style": "douyin_funny",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "山野清风",
+      "style": "douyin_real",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "上海租房日记",
+      "style": "douyin_city",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "逛超市的阿黎",
+      "style": "xhs_daily",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "西柚爱喝茶",
+      "style": "xhs_sweet",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "阿染的日常笔记",
+      "style": "xhs_blogger",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "Vivi喝奶茶",
+      "style": "xhs_en_cn",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "主打一个睡为敬",
+      "style": "douyin_funny",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "静待花开",
+      "style": "douyin_real",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "98年打工人",
+      "style": "douyin_city",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "在发呆的安安",
+      "style": "xhs_daily",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "白桃气泡水",
+      "style": "xhs_sweet",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "程程爱探店",
+      "style": "xhs_blogger",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "Evan慢生活",
+      "style": "xhs_en_cn",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "熬夜冠军小王",
+      "style": "douyin_funny",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "阿伟养花记",
+      "style": "douyin_real",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "杭州吃货",
+      "style": "douyin_city",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "爱喝热美式的小陈",
+      "style": "xhs_daily",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "晴晴爱探店",
+      "style": "xhs_blogger",
+      "source": "generator",
+      "enabled": 1
+    },
+    {
+      "nickname": "Sora在路上",
+      "style": "xhs_en_cn",
+      "source": "generator",
+      "enabled": 1
+    }
+  ]
+}

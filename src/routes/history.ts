@@ -1,11 +1,12 @@
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Elysia, t } from "elysia";
 
 import { type CollectFieldSpec, normalizeCollectFieldSpecs } from "../agent";
 import type { AppDatabase } from "../db";
 import { normalizeProfileUpdateConfig, type ProfileUpdateConfig } from "../profile-assets";
 import { deleteRunRecordingFiles, getRunTracePath, getRunVideoPath, resolveRecordingsDir } from "../run-recorder";
+import { loadSeedConfig } from "../seed";
 import { parsePositiveIntId } from "../utils";
 
 const profileUpdateSchema = t.Optional(
@@ -301,6 +302,52 @@ export function createHistoryRoutes(db: AppDatabase) {
       db.clearUsageStats();
       return { status: "cleared" };
     })
+    .get("/api/memories", ({ query }) => {
+      const serial = typeof query.serial === "string" && query.serial.trim() ? query.serial.trim() : undefined;
+      const accountId =
+        typeof query.account_id === "string"
+          ? query.account_id === "__empty__"
+            ? ""
+            : query.account_id.trim() || undefined
+          : undefined;
+      const rawDays = Number(query.days);
+      const sinceDays = Number.isFinite(rawDays) && rawDays > 0 ? Math.min(365, Math.round(rawDays)) : undefined;
+      const rawLimit = Number(query.limit);
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.round(rawLimit)) : 100;
+      return { memories: db.listAgentMemories({ serial, accountId, sinceDays, limit }) };
+    })
+    .delete("/api/memories", ({ query }) => {
+      const serial = typeof query.serial === "string" && query.serial.trim() ? query.serial.trim() : undefined;
+      const accountId =
+        typeof query.account_id === "string"
+          ? query.account_id === "__empty__"
+            ? ""
+            : query.account_id.trim() || undefined
+          : undefined;
+      const rawId = Number(query.id);
+      const id = Number.isInteger(rawId) && rawId > 0 ? rawId : undefined;
+      const deleted = db.clearAgentMemories({ serial, accountId, id });
+      return { status: "cleared", deleted };
+    })
+    .post(
+      "/api/memories/bind",
+      ({ body, set }) => {
+        const accountId = body.account_id.trim();
+        if (!accountId) {
+          set.status = 400;
+          return { detail: "请填写目标账号 ID" };
+        }
+        const serial = typeof body.serial === "string" && body.serial.trim() ? body.serial.trim() : undefined;
+        const updated = db.bindUnassignedAgentMemories({ accountId, serial });
+        return { status: "bound", account_id: accountId, updated };
+      },
+      {
+        body: t.Object({
+          account_id: t.String({ minLength: 1, maxLength: 64 }),
+          serial: t.Optional(t.String()),
+        }),
+      },
+    )
     .get("/api/history/runs", () => ({
       runs: db.listTaskRuns(),
     }))
@@ -499,6 +546,50 @@ export function createHistoryRoutes(db: AppDatabase) {
       const res = db.seedDefaultSavedTasks();
       return {
         ...res,
+        tasks: db.listSavedTasks(),
+      };
+    })
+    .post("/api/tasks/saved/seed-test", ({ set }) => {
+      const seedPath = resolve("test-tasks.seed.json");
+      if (!existsSync(seedPath)) {
+        set.status = 404;
+        return { detail: "未找到测试种子文件 test-tasks.seed.json" };
+      }
+      const res = db.applySeedConfig(seedPath);
+      return {
+        ...res,
+        tasks: db.listSavedTasks(),
+      };
+    })
+    .post("/api/tasks/saved/clear-test", ({ set }) => {
+      const seedPath = resolve("test-tasks.seed.json");
+      if (!existsSync(seedPath)) {
+        set.status = 404;
+        return { detail: "未找到测试种子文件 test-tasks.seed.json" };
+      }
+      const loaded = loadSeedConfig(seedPath, db.dbPath);
+      const testTaskNames = new Set((loaded.config?.saved_tasks ?? []).map((t) => t.name));
+      const testCollectNames = new Set((loaded.config?.collection_templates ?? []).map((t) => t.name));
+
+      let removedSavedTasks = 0;
+      for (const task of db.listSavedTasks()) {
+        if (testTaskNames.has(task.name)) {
+          db.deleteSavedTask(task.id);
+          removedSavedTasks++;
+        }
+      }
+
+      let removedCollectTemplates = 0;
+      for (const tpl of db.listCollectionTemplates()) {
+        if (testCollectNames.has(tpl.name)) {
+          db.deleteCollectionTemplate(tpl.id);
+          removedCollectTemplates++;
+        }
+      }
+
+      return {
+        removed_saved_tasks: removedSavedTasks,
+        removed_collect_templates: removedCollectTemplates,
         tasks: db.listSavedTasks(),
       };
     })

@@ -252,7 +252,7 @@ export function createApp(db: AppDatabase, adb = new ADBController()) {
     .use(createPersonasRoutes(db))
     .use(createProfileAssetsRoutes(db))
     .onStop(async () => {
-      agentManager.stop(undefined, true);
+      await agentManager.stopAndWait(undefined, true, 4000);
       await scrcpy.dispose();
     });
 }
@@ -276,6 +276,7 @@ if (import.meta.main) {
       `[profile-assets] Initialized empty pools: avatars=${initAssets.avatarsAdded}, nicknames=${initAssets.nicknamesAdded}`,
     );
   }
+  const listenHost = (process.env.HOST || "127.0.0.1").trim() || "127.0.0.1";
   const listenPort = Number(process.env.PORT || 8765) || 8765;
   let shuttingDown = false;
   const handleShutdown = () => {
@@ -290,6 +291,6 @@ if (import.meta.main) {
   };
   process.on("SIGINT", handleShutdown);
   process.on("SIGTERM", handleShutdown);
-  app.listen(listenPort);
-  console.log(`Phone ADB Agent (Elysia + Bun) running at http://127.0.0.1:${app.server?.port ?? listenPort}`);
+  app.listen({ hostname: listenHost, port: listenPort });
+  console.log(`Phone ADB Agent (Elysia + Bun) running at http://${listenHost}:${app.server?.port ?? listenPort}`);
 }

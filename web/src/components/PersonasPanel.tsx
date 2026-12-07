@@ -16,10 +16,10 @@ interface PersonasPanelProps {
   personas: PersonaRecord[];
   libraries: CommentLibraryRecord[];
   activePersonaId: string;
-  activeLibraryId: string;
+  activeLibraryId?: string;
   onRefresh: () => Promise<void>;
   onApplyPersona: (persona: PersonaRecord) => void;
-  onApplyLibrary: (library: CommentLibraryRecord) => void;
+  onApplyLibrary?: (library: CommentLibraryRecord) => void;
   onSwitchTab: (tab: TabId) => void;
   onNotify: (message: string, type?: "info" | "success" | "error") => void;
 }
@@ -73,15 +73,12 @@ export function PersonasPanel({
   personas,
   libraries,
   activePersonaId,
-  activeLibraryId,
   onRefresh,
   onApplyPersona,
-  onApplyLibrary,
   onSwitchTab,
   onNotify,
 }: PersonasPanelProps) {
-  // Master selection: either a persona ID or "shared" for standalone library management
-  const [selectedMaster, setSelectedMaster] = useState<number | "shared" | null>(null);
+  const [selectedMaster, setSelectedMaster] = useState<number | null>(null);
   const [personaForm, setPersonaForm] = useState<PersonaFormState>(CLOSED_PERSONA_FORM);
   const { rendered: renderedPersonaForm, phase: personaModalPhase } = useModalPresence(
     personaForm.mode === "closed" ? null : personaForm,
@@ -131,33 +128,23 @@ export function PersonasPanel({
 
   useEffect(() => {
     setSelectedMaster((prev) => {
-      if (prev === "shared") return "shared";
       if (typeof prev === "number" && personas.some((p) => p.id === prev)) return prev;
       const activeNum = Number(activePersonaId);
       if (activeNum && personas.some((p) => p.id === activeNum)) return activeNum;
       if (personas.length > 0) return personas[0]!.id;
-      return "shared";
+      return null;
     });
   }, [personas, activePersonaId]);
 
   const currentPersona =
     typeof selectedMaster === "number" ? (personas.find((p) => p.id === selectedMaster) ?? null) : null;
 
-  const prevMasterRef = useRef<number | "shared" | null>(null);
+  const prevMasterRef = useRef<number | null>(null);
   useEffect(() => {
     const masterChanged = prevMasterRef.current !== selectedMaster;
     prevMasterRef.current = selectedMaster;
     if (masterChanged) {
       setShowOptionalLib(false);
-    }
-    if (selectedMaster === "shared") {
-      setSelectedLibId((prev) => {
-        if (prev && libraries.some((l) => l.id === prev)) return prev;
-        const activeNum = Number(activeLibraryId);
-        if (activeNum && libraries.some((l) => l.id === activeNum)) return activeNum;
-        return libraries[0]?.id ?? null;
-      });
-      return;
     }
     if (currentPersona) {
       const bound = resolveBoundLibrary(currentPersona);
@@ -169,7 +156,7 @@ export function PersonasPanel({
     } else {
       setSelectedLibId(null);
     }
-  }, [selectedMaster, currentPersona, libraries, activeLibraryId, resolveBoundLibrary]);
+  }, [selectedMaster, currentPersona, libraries, resolveBoundLibrary]);
 
   const loadItems = useCallback(
     async (libId: number | null) => {
@@ -234,7 +221,9 @@ export function PersonasPanel({
         comment_rules: personaForm.comment_rules.trim(),
         default_intent: personaForm.default_intent.trim(),
         default_comment_mode: personaForm.default_comment_mode,
-        default_library_id: personaForm.default_library_id ? Number(personaForm.default_library_id) : null,
+        ...(personaForm.mode === "edit" && personaForm.default_library_id
+          ? { default_library_id: Number(personaForm.default_library_id) }
+          : {}),
       };
       if (personaForm.mode === "edit" && personaForm.id !== null) {
         await api(`/api/personas/${personaForm.id}`, {
@@ -248,8 +237,16 @@ export function PersonasPanel({
           method: "POST",
           body: JSON.stringify(body),
         });
+        await api("/api/comment-libraries", {
+          method: "POST",
+          body: JSON.stringify({
+            name: `${name} · 评论库`,
+            description: "",
+            persona_id: res.persona.id,
+          }),
+        });
         setSelectedMaster(res.persona.id);
-        onNotify(`已创建人物风格「${name}」`, "success");
+        onNotify(`已创建人物风格「${name}」及专属评论库`, "success");
       }
       setPersonaForm(CLOSED_PERSONA_FORM);
       await onRefresh();
@@ -273,33 +270,22 @@ export function PersonasPanel({
     }
   };
 
-  const handleBindLibraryToPersona = async (persona: PersonaRecord, libIdStr: string) => {
-    const nextLibId = libIdStr ? Number(libIdStr) : null;
+  const handleCreateDedicatedLibrary = async (persona: PersonaRecord) => {
     try {
-      await api(`/api/personas/${persona.id}`, {
-        method: "PUT",
+      const res = await api<{ library: CommentLibraryRecord }>("/api/comment-libraries", {
+        method: "POST",
         body: JSON.stringify({
-          name: persona.name,
-          role_tag: persona.role_tag,
-          description: persona.description,
-          tone_style: persona.tone_style,
-          comment_rules: persona.comment_rules,
-          default_intent: persona.default_intent,
-          default_comment_mode: persona.default_comment_mode,
-          default_library_id: nextLibId,
+          name: `${persona.name} · 评论库`,
+          description: "",
+          persona_id: persona.id,
         }),
       });
-      setSelectedLibId(nextLibId);
+      setSelectedLibId(res.library.id);
+      setShowOptionalLib(true);
       await onRefresh();
-      const libName = nextLibId ? libraries.find((l) => l.id === nextLibId)?.name : "";
-      onNotify(
-        nextLibId
-          ? `已为「${persona.name}」绑定${libName ? `「${libName}」` : "该内容库"}`
-          : `已取消「${persona.name}」的内容库绑定`,
-        "success",
-      );
+      onNotify(`已为「${persona.name}」启用专属评论库`, "success");
     } catch (err) {
-      onNotify(`绑定内容库失败: ${(err as Error).message}`, "error");
+      onNotify(`创建评论库失败: ${(err as Error).message}`, "error");
     }
   };
 
@@ -613,7 +599,7 @@ export function PersonasPanel({
                           ? "纯AI自由"
                           : p.default_comment_mode === "library_only"
                             ? "严格用库"
-                            : "智能融合"}
+                            : "1:1 交替"}
                       </span>
                       <span className="persona-badge is-muted">
                         {boundLib
@@ -627,31 +613,15 @@ export function PersonasPanel({
                 );
               })
             )}
-
-            <button
-              type="button"
-              className={`persona-master-item persona-master-shared${selectedMaster === "shared" ? " is-selected" : ""}`}
-              onClick={() => {
-                setPersonaForm(CLOSED_PERSONA_FORM);
-                setLibForm(CLOSED_LIBRARY_FORM);
-                setSelectedMaster("shared");
-              }}
-            >
-              <div className="persona-master-item-top">
-                <strong className="persona-card-name">全部 / 通用内容库</strong>
-                <span className="persona-badge is-muted tabular">{libraries.length}</span>
-              </div>
-              <div className="persona-master-role">独立管理所有评论库与共享素材</div>
-            </button>
           </div>
         </aside>
 
         {/* Right Detail Workspace */}
         <div className="persona-detail-col">
+          {currentPersona ? (
             <>
               {/* Persona Overview when a Persona is selected */}
-              {selectedMaster !== "shared" && currentPersona && (
-                <div className="persona-detail-header">
+              <div className="persona-detail-header">
                   <div className="persona-card-head">
                     <div className="persona-card-title-row">
                       <h2 className="persona-detail-title">{currentPersona.name}</h2>
@@ -715,65 +685,35 @@ export function PersonasPanel({
                     )}
                   </div>
                 </div>
-              )}
 
               {/* Integrated Comment Library Section */}
               <div className="persona-library-section">
                 <div className="section-head">
-                  <span>
-                    {currentPersona
-                      ? `${currentPersona.name} · 评论策略与配套内容库`
-                      : "全部评论内容库"}
-                  </span>
+                  <span>{`${currentPersona.name} · 评论策略与配套内容库`}</span>
                   <div className="btn-group">
-                    {currentPersona && (
-                      <span className="field-control field-control-select" style={{ width: "auto" }}>
-                        <select
-                          className="select"
-                          aria-label="默认评论策略"
-                          value={currentPersona.default_comment_mode}
-                          onChange={(e) =>
-                            void handleChangePersonaMode(currentPersona, e.target.value as CommentMode)
-                          }
-                        >
-                          <option value="ai_only">纯 AI 实时创作（无固定话术）</option>
-                          <option value="hybrid">智能融合（人设 + 内容库）</option>
-                          <option value="library_only">严格使用内容库</option>
-                        </select>
-                      </span>
-                    )}
-                    {(!currentPersona ||
-                      currentPersona.default_comment_mode !== "ai_only" ||
-                      selectedLib ||
-                      showOptionalLib ||
-                      libForm.mode !== "closed") && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-secondary"
-                        id="newLibraryBtn"
-                        onClick={() =>
-                          setLibForm({
-                            mode: "create",
-                            id: null,
-                            name: currentPersona ? `${currentPersona.name} · 专属话术库` : "",
-                            description: "",
-                            persona_id: currentPersona ? String(currentPersona.id) : "",
-                          })
+                    <span className="field-control field-control-select" style={{ width: "auto" }}>
+                      <select
+                        className="select"
+                        aria-label="默认评论策略"
+                        value={currentPersona.default_comment_mode}
+                        onChange={(e) =>
+                          void handleChangePersonaMode(currentPersona, e.target.value as CommentMode)
                         }
                       >
-                        {currentPersona ? "+ 新建专属库" : "+ 新建内容库"}
-                      </button>
-                    )}
+                        <option value="ai_only">纯 AI 实时创作（无固定话术）</option>
+                        <option value="hybrid">1:1 交替（内容库 + AI 自主）</option>
+                        <option value="library_only">严格使用内容库</option>
+                      </select>
+                    </span>
                   </div>
                 </div>
 
-                {currentPersona &&
-                currentPersona.default_comment_mode === "ai_only" &&
+                {currentPersona.default_comment_mode === "ai_only" &&
                 !selectedLib &&
                 !showOptionalLib &&
                 libForm.mode === "closed" ? (
                   <div className="persona-empty-box">
-                    <strong>当前采用纯 AI 实时创作（未绑定固定评论库）</strong>
+                    <strong>当前采用纯 AI 实时创作（未启用固定评论库）</strong>
                     <span className="field-hint">
                       执行评论时将完全按当前人设口吻、画面正文与评论区高赞热评现场生成，不依赖固定话术模板。
                     </span>
@@ -781,59 +721,44 @@ export function PersonasPanel({
                       <button
                         type="button"
                         className="btn btn-sm btn-secondary"
-                        onClick={() => setShowOptionalLib(true)}
+                        onClick={() => void handleCreateDedicatedLibrary(currentPersona)}
                       >
-                        按需绑定或添加备选话术库
+                        按需启用专属话术库
                       </button>
                     </div>
                   </div>
                 ) : (
                   <>
-                {currentPersona?.default_comment_mode === "ai_only" && (
+                {currentPersona.default_comment_mode === "ai_only" && (
                   <div className="persona-mode-note">
-                    当前人设默认策略为「纯 AI 实时创作」（不套用固定话术）；下方内容库仅作备选，切换为「智能融合」或「严格使用内容库」即可启用。
+                    当前人设默认策略为「纯 AI 实时创作」（不套用固定话术）；下方专属内容库仅作备选，切换为「1:1 交替」或「严格使用内容库」即可启用。
                   </div>
                 )}
 
-                <div className="library-select-bar">
-                  <span className="field-control field-control-select" style={{ flex: 1 }}>
-                    <select
-                      id="librarySelector"
-                      className="select"
-                      aria-label="选择评论内容库"
-                      value={selectedLibId ?? ""}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (currentPersona) {
-                          void handleBindLibraryToPersona(currentPersona, val);
-                        } else {
-                          setSelectedLibId(val ? Number(val) : null);
-                        }
-                      }}
-                    >
-                      {currentPersona && <option value="">暂不绑定内容库</option>}
-                      {!libraries.length && !currentPersona && <option value="">暂无内容库（点击右上角新建）</option>}
-                      {libraries.map((lib) => (
-                        <option key={lib.id} value={String(lib.id)}>
-                          {`${lib.name}（${lib.enabled_count}/${lib.item_count} 条启用）`}
-                        </option>
-                      ))}
-                    </select>
-                  </span>
-                  {selectedLib && (
-                    <div className="btn-group">
-                      {!currentPersona && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-secondary"
-                          onClick={() => {
-                            onApplyLibrary(selectedLib);
-                            onSwitchTab("console");
-                          }}
-                        >
-                          控制台选用
-                        </button>
-                      )}
+                {!selectedLib ? (
+                  <div className="persona-empty-box">
+                    <strong>该人设尚未创建专属评论库</strong>
+                    <span className="field-hint">
+                      每个人设固定对应一个专属评论库，点击下方按钮即可一键启用并添加话术。
+                    </span>
+                    <div className="btn-group" style={{ marginTop: "var(--space-2)" }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => void handleCreateDedicatedLibrary(currentPersona)}
+                      >
+                        启用专属评论库
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="library-meta-strip" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                      <span>
+                        <strong>{selectedLib.name}</strong>
+                        {`（${selectedLib.enabled_count}/${selectedLib.item_count} 条启用）`}
+                        {selectedLib.description ? ` · ${selectedLib.description}` : ""}
+                      </span>
                       <button
                         type="button"
                         className="btn btn-sm btn-ghost"
@@ -843,37 +768,13 @@ export function PersonasPanel({
                             id: selectedLib.id,
                             name: selectedLib.name,
                             description: selectedLib.description,
-                            persona_id: selectedLib.persona_id ? String(selectedLib.persona_id) : "",
+                            persona_id: String(currentPersona.id),
                           })
                         }
                       >
-                        编辑库
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost-muted"
-                        onClick={() => void handleDeleteLibrary(selectedLib)}
-                      >
-                        删除库
+                        编辑库信息
                       </button>
                     </div>
-                  )}
-                </div>
-
-                {!selectedLib ? (
-                  <div className="persona-empty-box">
-                    <strong>该人设尚未绑定评论内容库</strong>
-                    <span className="field-hint">
-                      可在上方下拉选择已有内容库，或点击右上角「+ 新建专属库」直接创建并绑定。
-                    </span>
-                  </div>
-                ) : (
-                  <>
-                    {selectedLib.description && (
-                      <div className="library-meta-strip">
-                        <span>{selectedLib.description}</span>
-                      </div>
-                    )}
 
                     <div className="library-add-box">
                       <div className="library-add-row">
@@ -1061,6 +962,12 @@ export function PersonasPanel({
                 )}
               </div>
             </>
+          ) : (
+            <div className="persona-empty-box">
+              <strong>暂无人设</strong>
+              <span className="field-hint">点击左侧「+ 新建」创建人设，或点击「恢复默认」导入默认人设。</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1121,41 +1028,22 @@ export function PersonasPanel({
                 </span>
               </label>
             </div>
-            <div className="field-grid-2">
-              <label className="field">
-                <span className="field-label">默认评论策略</span>
-                <span className="field-control field-control-select">
-                  <select
-                    className="select"
-                    value={renderedPersonaForm.default_comment_mode}
-                    onChange={(e) =>
-                      setPersonaForm((prev) => ({ ...prev, default_comment_mode: e.target.value as CommentMode }))
-                    }
-                  >
-                    <option value="hybrid">智能融合（风格 + 内容库改写，无合适则自由发挥）</option>
-                    <option value="ai_only">纯 AI 自由发挥（不用内容库，结合评论区现场创作）</option>
-                    <option value="library_only">严格使用内容库（从内容库挑选最贴合的一条）</option>
-                  </select>
-                </span>
-              </label>
-              <label className="field">
-                <span className="field-label">默认绑定评论内容库</span>
-                <span className="field-control field-control-select">
-                  <select
-                    className="select"
-                    value={renderedPersonaForm.default_library_id}
-                    onChange={(e) => setPersonaForm((prev) => ({ ...prev, default_library_id: e.target.value }))}
-                  >
-                    <option value="">暂不绑定（也可保存后在下方一键创建）</option>
-                    {libraries.map((lib) => (
-                      <option key={lib.id} value={String(lib.id)}>
-                        {`${lib.name}（${lib.enabled_count} 条）`}
-                      </option>
-                    ))}
-                  </select>
-                </span>
-              </label>
-            </div>
+            <label className="field">
+              <span className="field-label">默认评论策略</span>
+              <span className="field-control field-control-select">
+                <select
+                  className="select"
+                  value={renderedPersonaForm.default_comment_mode}
+                  onChange={(e) =>
+                    setPersonaForm((prev) => ({ ...prev, default_comment_mode: e.target.value as CommentMode }))
+                  }
+                >
+                  <option value="hybrid">1:1 交替（一半内容库改写 + 一半 AI 自主评论）</option>
+                  <option value="ai_only">纯 AI 自由发挥（不用内容库，结合评论区现场创作）</option>
+                  <option value="library_only">严格使用内容库（从内容库挑选最贴合的一条）</option>
+                </select>
+              </span>
+            </label>
             <label className="field">
               <span className="field-label">人物设定与角色背景</span>
               <span className="field-control">
@@ -1240,37 +1128,18 @@ export function PersonasPanel({
           }
         >
           <div className="modal-form">
-            <div className="field-grid-2">
-              <label className="field">
-                <span className="field-label">内容库名称 *</span>
-                <span className="field-control">
-                  <input
-                    className="input"
-                    type="text"
-                    placeholder="如：通用互动共鸣库"
-                    value={renderedLibForm.name}
-                    onChange={(e) => setLibForm((prev) => ({ ...prev, name: e.target.value }))}
-                  />
-                </span>
-              </label>
-              <label className="field">
-                <span className="field-label">关联人物风格（可选）</span>
-                <span className="field-control field-control-select">
-                  <select
-                    className="select"
-                    value={renderedLibForm.persona_id}
-                    onChange={(e) => setLibForm((prev) => ({ ...prev, persona_id: e.target.value }))}
-                  >
-                    <option value="">通用内容库（所有人设可用）</option>
-                    {personas.map((p) => (
-                      <option key={p.id} value={String(p.id)}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </span>
-              </label>
-            </div>
+            <label className="field">
+              <span className="field-label">内容库名称 *</span>
+              <span className="field-control">
+                <input
+                  className="input"
+                  type="text"
+                  placeholder="如：通用互动共鸣库"
+                  value={renderedLibForm.name}
+                  onChange={(e) => setLibForm((prev) => ({ ...prev, name: e.target.value }))}
+                />
+              </span>
+            </label>
             <label className="field">
               <span className="field-label">适用场景说明</span>
               <span className="field-control">
