@@ -141,7 +141,7 @@ export function detectSensitiveReason(input: SensitiveAssessmentInput): string |
       return `即将点击高风险按钮「${ownBtnLabel.slice(0, 24)}」`;
     }
     const isClearButtonWithSearchContext =
-      /^(?:delete|delete\s+all|clear|clear\s+all|清空|清除|删除)$/i.test(ownBtnLabel.trim()) &&
+      /^(?:delete|delete\s+all|clear|clear\s+all|全部删除|全部清空|全部清除|清空|清除|删除)$/i.test(ownBtnLabel.trim()) &&
       CLEAR_INPUT_CONTEXT_RE.test(`${thoughtToCheck} ${actionText} ${targetResourceId}`) &&
       !DESTRUCTIVE_TARGET_RE.test(`${thoughtToCheck} ${actionText} ${ownBtnLabel}`);
     if (!isClearButtonWithSearchContext) {

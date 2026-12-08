@@ -67,6 +67,8 @@ const APP_PACKAGE_ALIASES: Record<string, string> = {
   qqmusic: "com.tencent.qqmusic",
   oppo社区: "com.oppo.community",
   youtube: "com.google.android.youtube",
+  gemini: "com.google.android.apps.bard",
+  "google gemini": "com.google.android.apps.bard",
   twitter: "com.twitter.android",
   x: "com.twitter.android",
   便签: "com.coloros.note",
@@ -87,6 +89,7 @@ const PACKAGE_DISPLAY_LABELS: Record<string, string> = {
   "tv.danmaku.bili": "哔哩哔哩",
   "com.tencent.mobileqq": "QQ",
   "com.taobao.idlefish": "闲鱼",
+  "com.google.android.apps.bard": "Gemini",
 };
 
 export interface AndroidUserInfo {

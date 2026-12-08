@@ -182,7 +182,7 @@ export function parseUiHierarchyXml(
   return nodes;
 }
 
-export function formatUiTreeForPrompt(nodes: UiNode[], maxTotalChars = 8500): string {
+export function formatUiTreeForPrompt(nodes: UiNode[], maxTotalChars = 16000): string {
   if (!nodes.length) {
     return "（未获取到有效控件节点，可能为游戏/Canvas/安全界面，请结合截图坐标操作）";
   }
@@ -212,8 +212,8 @@ export function formatUiTreeForPrompt(nodes: UiNode[], maxTotalChars = 8500): st
       `[${n.id}]`,
       n.className || "View",
       flags.length ? `(${flags.join(",")})` : "",
-      cleanText ? `text="${cleanText.slice(0, 800)}"` : "",
-      cleanDesc && cleanDesc !== cleanText ? `desc="${cleanDesc.slice(0, 200)}"` : "",
+      cleanText ? `text="${cleanText.slice(0, 6000)}"` : "",
+      cleanDesc && cleanDesc !== cleanText ? `desc="${cleanDesc.slice(0, 600)}"` : "",
       cleanInner ? `inner="${cleanInner.slice(0, 90)}"` : "",
       n.resourceId && n.resourceId !== "0_resource_name_obfuscated" ? `id="${n.resourceId}"` : "",
       `center=(${n.normCenter.nx},${n.normCenter.ny})`,

@@ -8,15 +8,50 @@ import type { UiNode } from "./ui-tree";
  */
 
 const AD_RE = /广告|赞助|立即咨询|直播中/;
+const UI_STOP_KEYWORDS = new Set([
+  "图片",
+  "相册",
+  "下一步",
+  "完成",
+  "发送",
+  "返回",
+  "取消",
+  "确定",
+  "广告",
+  "赞助",
+  "立即咨询",
+  "说点什么",
+  "暂不支持发评",
+  "最近使用",
+  "收藏",
+  "表情",
+  "笑脸",
+  "加号",
+  "推荐",
+  "最新",
+  "综合",
+  "图文",
+  "视频",
+  "全部",
+  "更多",
+  "关闭",
+  "清空",
+  "删除",
+  "搜索",
+  "打开",
+  "点击",
+]);
 
-/** 从任务文本里提取「A / B / C」形式的关键词列表（至少 2 项）。 */
+/** 从任务文本里提取「A / B / C」形式的关键词列表（至少 2 项），过滤常见 UI 控件词。 */
 export function extractTaskKeywords(task: string): string[] {
   const out: string[] = [];
   const re = /([\u4e00-\u9fa5A-Za-z0-9]{2,12})(?:\s*[\/／、|]\s*([\u4e00-\u9fa5A-Za-z0-9]{2,12}))+/g;
   for (const m of task.matchAll(re)) {
     for (const tok of m[0].split(/\s*[\/／、|]\s*/)) {
       const t = tok.trim();
-      if (t.length >= 2 && t.length <= 12 && !out.includes(t)) out.push(t);
+      if (t.length >= 2 && t.length <= 12 && !UI_STOP_KEYWORDS.has(t) && !out.includes(t)) {
+        out.push(t);
+      }
     }
   }
   return out.slice(0, 10);
@@ -52,10 +87,13 @@ export function isScrollableListPage(nodes: UiNode[], screenW: number, screenH: 
   );
 }
 
-/** 顶部搜索栏里是否已有任务关键词（即当前是搜索结果页，而不是首页推荐流）。 */
+/** 顶部搜索栏里是否已有任务关键词（即当前是搜索结果页，而不是首页推荐流或无关搜索结果）。 */
 export function hasSearchQuery(nodes: UiNode[], keywords: string[], screenH: number): boolean {
   return nodes.some((n) => {
     if (n.center.y / Math.max(1, screenH) >= 0.14) return false;
+    const isSearchBox =
+      /edittext/i.test(n.className || "") || /search|query|keyword/i.test(n.resourceId || "");
+    if (!isSearchBox) return false;
     const label = labelOf(n);
     return label.length > 0 && keywords.some((k) => label.includes(k));
   });

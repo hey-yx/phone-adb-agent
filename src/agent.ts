@@ -117,6 +117,8 @@ ${finishRule}
 4. 严禁无限重复：同一类失败动作累计 3 次后必须换一种本质不同的路径（不同入口、不同控件、不同流程）；换路径仍失败且无法自行判断，再用 take_over 并在 reason 中说明已尝试的路径与卡点。
 5. 外部干扰（来电、通知浮窗、系统弹窗）：先判断能否在不涉及用户隐私决策的前提下安全处理（如收起通知）；来电接听/挂断等个人决策不要代操作，使用 take_over。
 6. 时长与步数收尾：若任务指定了运行时长、执行步数或「退出 App / 返回桌面后停止」，请对照提示词中的「已运行时间」与「当前步数」，临近或达到目标时先执行 home 返回桌面，再在下一步输出 finish。
+7. 多阶段顺序任务勿抢跑：若任务要求「先打开 A 查看完整内容，再去 B 操作」，必须先点进目标会话/页面并滑动确认已读到完整信息后，才允许 launch_app 切换到 B；刚提交搜索且结果列表尚未加载时，应先 wait 等待加载，严禁跳过未读内容直接切走。
+8. 调研/比价/筛选类任务重在进详情核实（即使用户未写明步骤）：当任务包含「对比、筛选、选质量好/性价比高/有优势/最合适」等目标时，严禁仅凭搜索列表卡片的标题、外显标价或销量角标就草率 finish。应点进有代表性的候选详情页核实真实规格/SKU价格/参数与评论反馈，若任务要求多形式搜索还应实际切换关键词、排序或筛选条件后再汇总。
 `;
 }
 
@@ -2098,7 +2100,7 @@ export class PhoneAgentRunner {
           : "";
     const swipeFeedbackHint =
       this.consecutiveSwipeStreak >= 5
-        ? `\n【连续滑动纠偏警告】你已连续 ${this.consecutiveSwipeStreak} 步执行 swipe 且未打开任何目标内容！严禁继续盲目下滑复读：若在首页或当前搜索结果页迟迟找不到新目标，请立即点击顶部搜索框切换关键词、切换“最新”排序，或点击界面上已出现的符合条件的目标；若在详情页滑到底部仍不符要求，请立即 back 返回跳过。\n`
+        ? `\n【连续滑动纠偏警告】你已连续 ${this.consecutiveSwipeStreak} 步执行 swipe 且未打开任何目标内容！严禁继续盲目下滑复读，也严禁未核实详情就直接 finish 敷衍收尾：若在首页或当前搜索结果页迟迟找不到新目标，请立即点击界面上已出现的候选条目进入详情页核查，或点击顶部搜索框切换关键词/排序；若在详情页滑到底部仍不符要求，请立即 back 返回跳过。\n`
         : "";
     if (!this.activePostContext) {
       if (this.stashedPostContext && isLikelyCommentInputOverlay(uiNodes)) {
@@ -2169,7 +2171,11 @@ export class PhoneAgentRunner {
       (this.useUiTree
         ? "请结合截图与控件树给出下一步 JSON 动作。"
         : "请结合截图给出下一步 JSON 动作。") +
-      (imgB64 ? "" : "\n（本步为省钱模式：未附截图，请仅依据控件树文字与编号，用 element_id 操作；若控件树信息不足以判断，请在 thought 说明并按最可能的控件操作，不要输出 wait；下一步系统会自动补发截图。）");
+      (imgB64
+        ? (this.hybrid && this.useUiTree
+            ? "\n（本步已附带屏幕截图，请直接结合截图坐标或控件编号操作，不要以“无截图/信息不足”为由输出 wait。）"
+            : "")
+        : "\n（本步为省钱模式：未附截图，请仅依据控件树文字与编号，用 element_id 操作；若控件树信息不足以判断，请在 thought 说明并按最可能的控件操作，不要输出 wait；下一步系统会自动补发截图。）");
 
     const systemPrompt = buildSystemPrompt(this.useUiTree, isLoop, this.allowCollect);
     const ac = new AbortController();
@@ -2542,7 +2548,8 @@ export class PhoneAgentRunner {
         needVision:
           this.lastExecutedAction === "wait" ||
           /Comment|Material|Album|Picker|Select|Photo/i.test(currentApp) ||
-          mostlyUnlabeled(uiNodes),
+          mostlyUnlabeled(uiNodes) ||
+          uiNodes.some((n) => (n.text?.length ?? 0) > 6000 || (n.contentDesc?.length ?? 0) > 600),
       });
     this.roundFirstStepDone = true;
     this.stepsSinceImage = attachImage ? 0 : this.stepsSinceImage + 1;
@@ -2677,6 +2684,7 @@ export class PhoneAgentRunner {
    */
   private nextHybridAction(uiNodes: UiNode[], currentApp: string, w: number, h: number): ActionPayload | null {
     if (!this.hybrid || this.taskKeywords.length < 2 || this.macroCursor !== null) return null;
+    if (this.memoryEnabled && !this.accountIdLocked) return null;
     if (uiNodes.length < 8 || this.autoStreak >= 5) return null;
     if (isLikelyCommentInputOverlay(uiNodes) || isLikelyPostDetailPage(currentApp, uiNodes)) return null;
     if (!isScrollableListPage(uiNodes, w, h)) return null;

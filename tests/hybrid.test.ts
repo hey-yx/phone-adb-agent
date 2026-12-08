@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { resolveAppPackageAlias } from "../src/adb/controller";
 import { extractTaskKeywords, hasSearchQuery, isScrollableListPage, mostlyUnlabeled, pickKeywordCard, shouldAttachScreenshot } from "../src/hybrid";
-import type { UiNode } from "../src/ui-tree";
+import { detectSensitiveReason } from "../src/safety";
+import { formatUiTreeForPrompt, type UiNode } from "../src/ui-tree";
 
 function n(id: number, text: string, y1: number, o: Partial<UiNode> = {}): UiNode {
   return {
@@ -13,8 +15,8 @@ function n(id: number, text: string, y1: number, o: Partial<UiNode> = {}): UiNod
 const W = 1000, H = 2000;
 
 describe("hybrid rules", () => {
-  test("从任务文本提取关键词列表", () => {
-    const kws = extractTaskKeywords("搜索精确关键词：实习盖章 / 实习证明 / 三方协议 / 自主实习（若无新帖）");
+  test("从任务文本提取关键词列表（过滤 UI 控件词）", () => {
+    const kws = extractTaskKeywords("搜索精确关键词：实习盖章 / 实习证明 / 三方协议 / 自主实习，然后点 图片/相册 和 下一步/完成");
     expect(kws).toEqual(["实习盖章", "实习证明", "三方协议", "自主实习"]);
   });
 
@@ -36,6 +38,32 @@ describe("hybrid rules", () => {
     const bar = n(1, "实习盖章", 100, { className: "android.widget.EditText" });
     expect(hasSearchQuery([bar, n(2, "别的", 400)], ["实习盖章"], H)).toBe(true);
     expect(hasSearchQuery([n(2, "实习盖章怎么办", 600)], ["实习盖章"], H)).toBe(false);
+    // 顶部普通文本栏（非搜索框）不应误判为搜索结果页
+    expect(hasSearchQuery([n(3, "实习盖章推荐", 100)], ["实习盖章"], H)).toBe(false);
+  });
+
+  test("搜索框清空按钮「全部删除」不触发敏感操作拦截，Gemini 别名可解析", () => {
+    expect(
+      detectSensitiveReason({
+        action: "tap",
+        thought: "当前搜索结果页关键词不符，需要清空搜索框重新输入",
+        targetOwnLabel: "全部删除",
+      }),
+    ).toBeNull();
+    expect(
+      detectSensitiveReason({
+        action: "tap",
+        thought: "清空相册里所有照片",
+        targetOwnLabel: "全部删除",
+      }),
+    ).not.toBeNull();
+    expect(resolveAppPackageAlias("Gemini")).toBe("com.google.android.apps.bard");
+  });
+
+  test("formatUiTreeForPrompt 完整保留超 600 字的长文本节点", () => {
+    const longText = "羊毛衫购买建议：".padEnd(1500, "纯羊毛100%");
+    const out = formatUiTreeForPrompt([n(1, longText, 400)]);
+    expect(out).toContain(longText);
   });
 
   test("列表页识别与截图判定", () => {
